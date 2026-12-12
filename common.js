@@ -340,8 +340,28 @@ const ASC_NAMEN = { ASCENDMETASCORE: 'Vervielfältigung', ASCENDBUILDINGCOST: 'G
   ASCENDMETALPRODUCTION: 'Metall', ASCENDCRYSTALPRODUCTION: 'Mineral', ASCENDFUELPRODUCTION: 'Treibstoff', ASCENDBUILDINGPRODUCTION: 'Bauhof-Tempo',
   ASCENDHOMEBUILDINGS: 'Grundausstattung Heimat', ASCENDCOLONIESBUILDINGS: 'Grundausstattung Kolonien', ASCENDCOLONYCONTROL: 'Koloniekontrolle' };
 const aufstiegTxt = a => a && a.skills ? `Aufstieg ab ${a.min} Punkten (komplett zurücksetzen), dann ${Object.entries(a.skills).map(([c, n]) => `${ASC_NAMEN[c] || c} ${n}`).join(', ')}` : '';
-const vormerkTxt = p => `startet nach dem Reset live bis ${p.vormerk?.until ? '#' + p.vormerk.until : 'Ende'}${p.aufstieg ? ' · ' + aufstiegTxt(p.aufstieg) : ''}`;
+// Plan-Kette (Paket L2, 12.12.2026): Kettenkopf trägt payload.kette.liste [{nr, art, titel, id, ab, schritte, kolonien}] (Select kliste);
+// Glied-Zeilen tragen payload.kettenglied {kette, nr, n, titel} (Select kglied). ketteGlieder: Liste der Glieder mit Markierung des
+// laufenden Glieds (runId = Plan-id des Autobuilders bzw. plan_hash des aktiven Plans); ketteGliedTxt: Zeile für ein Glied.
+const ketteGliedTxt = g => `Glied ${g.nr}/${g.n} der Kette ${g.kette}${g.titel ? ' („' + tidy(g.titel) + '“)' : ''} – wird von der Kette gestartet, nicht einzeln`;
+const ketteArt = a => a === 'farm' ? 'Farm' : 'Gründung';
+const ketteGlieder = (liste, runId) => `<ol class="small" style="margin:4px 0 4px 18px;padding:0">${(liste || []).map(g => `<li${g.id === runId ? ' style="font-weight:bold"' : ''}>${esc(tidy(g.titel || ''))} <span class="muted">(${esc(ketteArt(g.art))}${g.ab ? `, Wechsel ab ${esc(fmt(g.ab, 2))} AP` : ''}, ${g.schritte} Schritte, id ${esc(g.id)})</span>${g.id === runId ? ' <span class="tag aktiv">läuft</span>' : ''}</li>`).join('')}</ol>`;
+const vormerkTxt = p => Array.isArray(p.kliste)
+  ? `Kette mit ${p.kliste.length} Gliedern: startet nach dem Reset mit Glied 1 und wechselt dann selbständig von Glied zu Glied (AP-Verteilungen und Supremum-Käufe ohne Einzelfreigabe)`
+  : `startet nach dem Reset live bis ${p.vormerk?.until ? '#' + p.vormerk.until : 'Ende'}${p.aufstieg ? ' · ' + aufstiegTxt(p.aufstieg) : ''}`;
 async function vormerkPlan(draft) {
+  const kl = draft.kliste !== undefined ? draft.kliste
+    : await Cloud.q('plans', { id: `eq.${draft.id}`, select: 'kliste:payload->kette->liste' }).then(r => r?.[0]?.kliste || null).catch(() => null);
+  if (Array.isArray(kl) && kl.length) {   // Kette: keine „bis #“-Frage, jedes Glied läuft bis zum Ende seines Plans
+    if (!confirm(`Kette „${tidy(draft.title)}“ freigeben (${kl.length} Glieder, Start LIVE nach dem Reset).\n\nDas ist die Freigabe ALLER Glieder: Der Autobuilder setzt den Account zurück, verteilt die AP und kauft die Skills samt Supremum, startet das Glied und wechselt später selbständig zum nächsten – ohne Einzelfreigabe. Voraussetzung: Option „Aufstieg automatisch“ und ein Live-Lauf.\n\nAbbruch jederzeit: Option „Aufstieg automatisch“ aus, „Stopp“ oder „Vormerk zurücknehmen“.\n\nGlieder:\n${kl.map(g => `${g.nr}. ${tidy(g.titel || '')} (${ketteArt(g.art)}${g.ab ? ', Wechsel ab ' + fmt(g.ab, 2) + ' AP' : ''})`).join('\n')}\n\nKette freigeben?`)) return;
+    try {
+      await Cloud.rpc('plan_vormerken', { p_id: draft.id, p_until: null });
+      S.planCache = null;
+      toast('Kette vorgemerkt – startet nach dem Reset (zurücknehmen unter Pläne)');
+      setTimeout(() => route(true), 800);
+    } catch (e) { toast(e.message); }
+    return;
+  }
   const asc = draft.aufstieg !== undefined ? draft.aufstieg
     : await Cloud.q('plans', { id: `eq.${draft.id}`, select: 'aufstieg:payload->aufstieg' }).then(r => r?.[0]?.aufstieg || null).catch(() => null);
   const ascHint = asc ? `\n\nDer Plan trägt die AP-Verteilung: ${aufstiegTxt(asc)}. Mit der Option „Aufstieg automatisch“ (Autobuilder ab 0.7.47, je PC) löst der Autobuilder den Reset damit selbst aus.` : '';

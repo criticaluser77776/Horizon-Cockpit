@@ -522,7 +522,7 @@ async function viewPlans(rest = []) {
   const acc = `eq.${S.acc}`;
   const [plans, heads, sess, W, homes, pl, accs, gds] = await Promise.all([
     Cloud.q('plans', { account_id: acc, kind: 'eq.build', order: 'created_at.desc', limit: 200,
-      select: 'id,kind,source,status,title,note,plan_hash,parent_id,created_at,approved_at,status_at,vormerk,aufstieg:payload->aufstieg,regel:payload->transportRegel' }),
+      select: 'id,kind,source,status,title,note,plan_hash,parent_id,created_at,approved_at,status_at,vormerk,aufstieg:payload->aufstieg,regel:payload->transportRegel,kliste:payload->kette->liste,kglied:payload->kettenglied' }),
     Cloud.q('plans', { account_id: acc, kind: 'eq.build', status: 'in.(freigegeben,aktiv)', order: 'approved_at.desc.nullslast', limit: 1, select: 'id,status,title,plan_hash' }),
     loadSessions(),
     loadWissen().catch(() => null),
@@ -571,17 +571,21 @@ async function viewPlans(rest = []) {
       <h3>${multi && tab !== 'alle' ? `${esc(tabs.find(t => t.k === tab).t)}: ${plan.steps.filter((s, i) => planInTab(plan, tab, s, i + 1)).length} von` : 'Alle'} ${plan.steps.length} Planschritte mit Ausführungen${plan.transporte?.length ? `, dazu ${plan.transporte.length} Transporte` : ''}</h3>${stepsTable(plan, hst, ex, W, tab, LT, { all: true, marks: 'farben', home: S.home })}</div>
       <div class="stack">${driftCard(drift, false)}</div></div>`;
   } else html += `<div class="card"><h2>Bauplan</h2><p class="muted">Kein freigegebener Bauplan. Freigeben unten unter „Alle Baupläne“ oder im Cockpit: ${COCKPIT_LINK('#/plaene', 'Pläne')}</p></div>`;
+  // laufendes Kettenglied (L2): Plan-id des Autobuilders (Halter) bzw. plan_hash des aktiven Plans
+  const kRun = sess.devs.find(x => x.holds)?.ab?.state?.plan || head?.plan_hash || null;
   const item = p => `<div class="list-item"><div class="row between">
       <span><b>${esc(planLabel(p.id))}</b> <span class="tag">${esc(KIND[p.kind] || p.kind)}</span></span><span class="tag ${esc(p.status)}">${esc(p.status)}</span></div>
       <div class="small">${esc(tidy(p.title || '(ohne Titel)'))}</div>
       ${gainText(gains[p.id]) ? `<div class="small ${gainOk(gains[p.id]) ? 'ok' : ''}">Gegen den aktiven Plan: ${esc(gainText(gains[p.id]))}</div>` : ''}
       ${planTeilHtml(gains[p.id]?.teil)}
       ${p.status === 'vorgemerkt' ? `<div class="small"><b>${esc(vormerkTxt(p))}</b></div>` : ''}
+      ${p.kglied ? `<div class="small"><b>${esc(ketteGliedTxt(p.kglied))}</b></div>` : ''}${p.kliste ? ketteGlieder(p.kliste, kRun) : ''}
       ${p.regel ? `<div class="small">Transport-Regelset: <b>${esc(HZ_SIMPARAMS.regelName(p.regel) || 'eigene Werte')}</b></div>` : ''}
       <div class="muted small">${esc(SRC[p.source] || p.source)} · ${esc(dt(p.created_at))}${p.parent_id ? ` · aus ${esc(planLabel(p.parent_id))}` : ''}${p.approved_at ? ` · freigegeben ${esc(dt(p.approved_at))}` : ''}${p.status !== 'entwurf' && p.status_at ? ` · ${esc(p.status)} ${esc(dt(p.status_at))}` : ''}</div>
-      ${planDetails(p)}
+      ${p.kglied || p.kliste ? '' : planDetails(p)}
       ${own ? `<div class="row between" style="margin-top:6px">${p.plan_hash ? `<a class="small" href="#/plaene/edit/${esc(p.id)}">${['abgebrochen', 'erledigt', 'verworfen'].includes(p.status) ? 'Plan neu starten / ändern' : 'Planschritte ändern (neuer Entwurf)'}</a>` : '<span></span>'}
-        <span class="row" style="gap:6px">${p.status === 'entwurf' ? `<button class="primary small" data-go="${esc(p.id)}">Freigeben</button><button class="small" data-vm="${esc(p.id)}">Nach dem Reset starten</button>` : ''}
+        <span class="row" style="gap:6px">${p.status === 'entwurf' && p.kliste ? `<button class="primary small" data-vm="${esc(p.id)}">Kette freigeben (nach dem Reset)</button>`
+          : p.status === 'entwurf' && !p.kglied ? `<button class="primary small" data-go="${esc(p.id)}">Freigeben</button><button class="small" data-vm="${esc(p.id)}">Nach dem Reset starten</button>` : ''}
         ${p.status === 'vorgemerkt' ? `<button class="small" data-vmoff="${esc(p.id)}">Vormerk zurücknehmen</button>` : ''}
         ${ATLAS_RUN(p) ? '' : `<button class="danger small" data-del="${esc(p.id)}">Löschen</button>`}</span></div>` : ''}</div>`;
   html += simlaufCard(pl, own);

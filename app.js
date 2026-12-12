@@ -265,7 +265,7 @@ async function viewSteuerung() {
     loadActivePlan(),
     loadDecisions().catch(() => []),
     Cloud.q('plans', { account_id: acc, order: 'created_at.desc', limit: 30,
-      select: 'id,kind,source,status,title,note,plan_hash,parent_id,created_at,approved_at,status_at' }).catch(() => []),
+      select: 'id,kind,source,status,title,note,plan_hash,parent_id,created_at,approved_at,status_at,kliste:payload->kette->liste,kglied:payload->kettenglied' }).catch(() => []),
   ]);
   if (plans.some(p => !planNo(p.id))) await loadNums(true);
   const active = ap ? { ...ap.row, payload: ap.payload } : null, nf = { active: ap?.row || null, known: {} };
@@ -885,7 +885,7 @@ ${tgt.ab?.state?.hand || ''}`
 // (Planstart + hours + Startverzug + Rückstand bzw. − Vorlauf aus plan_abweichung, B4). Schlechtere Entwürfe sind ausgeblendet
 // (push_plan.py legt solche seit B14 gar nicht mehr an); eigene Entwürfe (source user, „Planschritte ändern“) bleiben sichtbar.
 function newPlanOffer(plans, active, gains) {
-  const draft = plans.find(p => p.kind === 'build' && p.status === 'entwurf' && p.source !== 'user' && gains[p.id]?.better);
+  const draft = plans.find(p => p.kind === 'build' && p.status === 'entwurf' && p.source !== 'user' && !p.kliste && !p.kglied && gains[p.id]?.better);   // Ketten (L2) nur unter Pläne
   if (!draft) return null;
   const g = gains[draft.id];
   if (!g.agreed && !gainOk(g) && active) return null;
@@ -951,7 +951,7 @@ async function viewPlans(rest = []) {
   const acc = `eq.${S.acc}`;
   let [plans, heads, sess, W, lives, gds, effs, effEnds] = await Promise.all([
     Cloud.q('plans', { account_id: acc, order: 'created_at.desc', limit: 30,
-      select: 'id,kind,source,status,title,note,plan_hash,parent_id,created_at,approved_at,status_at,vormerk,aufstieg:payload->aufstieg' }),
+      select: 'id,kind,source,status,title,note,plan_hash,parent_id,created_at,approved_at,status_at,vormerk,aufstieg:payload->aufstieg,kliste:payload->kette->liste,kglied:payload->kettenglied' }),
     Cloud.q('plans', { account_id: acc, kind: 'eq.build', status: 'in.(freigegeben,aktiv)', order: 'approved_at.desc.nullslast', limit: 1,
       select: 'id,status,title,plan_hash' }),
     loadSessions(),
@@ -1004,16 +1004,19 @@ async function viewPlans(rest = []) {
   for (const p of plans) if (p.status === 'entwurf' && !kinds.has(p.kind)) { kinds.add(p.kind); if (p.id !== offer?.draft.id) list.push(p); }
   const old = plans.filter(p => p.id !== active?.id && p.id !== offer?.draft.id && !list.includes(p));
   const vorm = plans.find(p => p.kind === 'build' && p.status === 'vorgemerkt');   // R7: höchstens einer
+  const kRun = sess.devs.find(x => x.holds)?.ab?.state?.plan || active?.plan_hash || null;   // laufendes Kettenglied (L2)
   const vormCard = vorm ? `<div class="card warn"><div class="row between"><h2>Vorgemerkt: ${esc(planLabel(vorm.id))}</h2><span class="tag vorgemerkt">vorgemerkt</span></div>
       <p class="small">${esc(tidy(vorm.title || ''))}</p><p><b>${esc(vormerkTxt(vorm))}</b> <span class="muted small">(Vormerk ${esc(when(vorm.status_at))})</span></p>
-      <p class="muted small">Der aktive Plan läuft weiter, bis der Autobuilder den Reset erkennt (Heimat des aktiven Plans nicht mehr im Account).</p>
+      ${vorm.kliste ? ketteGlieder(vorm.kliste, kRun) : ''}
+      <p class="muted small">${vorm.kliste ? 'Die Kette bleibt vorgemerkt, solange sie läuft; abbrechen mit Zurücknehmen, „Stopp“ oder Option „Aufstieg automatisch“ aus. ' : ''}Der aktive Plan läuft weiter, bis der Autobuilder den Reset erkennt (Heimat des aktiven Plans nicht mehr im Account).</p>
       ${own ? `<div class="row"><button data-act="zuruecknehmen" data-id="${esc(vorm.id)}">Zurücknehmen</button></div>` : ''}</div>` : '';
   const item = p => `<div class="list-item"><div class="row between">
       <span><b>${esc(planLabel(p.id))}</b> <span class="tag">${esc(KIND[p.kind] || p.kind)}</span></span><span class="muted small">${esc(when(p.created_at))}</span></div>
       <div class="small">${esc(tidy(p.title || '(ohne Titel)'))}</div>
       ${gainText(gains[p.id]) ? `<div class="small ${gainOk(gains[p.id]) ? 'ok' : ''}">Gegen den aktiven Plan: ${esc(gainText(gains[p.id]))}</div>` : ''}
-      ${planTeilHtml(gains[p.id]?.teil)}${planDetails(p)}
-      ${own ? `<div class="row" style="margin-top:6px"><button class="primary" data-act="freigegeben" data-id="${esc(p.id)}">Freigeben</button>
+      ${planTeilHtml(gains[p.id]?.teil)}${p.kglied ? `<div class="small"><b>${esc(ketteGliedTxt(p.kglied))}</b></div>` : p.kliste ? ketteGlieder(p.kliste, kRun) : ''}${p.kglied ? '' : planDetails(p)}
+      ${own && p.kglied ? '' : own && p.kliste ? `<div class="row" style="margin-top:6px"><button class="primary" data-act="vormerken" data-id="${esc(p.id)}">Kette freigeben (nach dem Reset)</button>
+        <button data-act="verworfen" data-id="${esc(p.id)}">Verwerfen</button></div>` : own ? `<div class="row" style="margin-top:6px"><button class="primary" data-act="freigegeben" data-id="${esc(p.id)}">Freigeben</button>
         ${p.kind === 'build' ? `<button data-act="vormerken" data-id="${esc(p.id)}">Nach dem Reset starten</button>` : ''}
         <button data-act="verworfen" data-id="${esc(p.id)}">Verwerfen</button></div>` : ''}
     </div>`;
