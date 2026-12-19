@@ -7,7 +7,7 @@ const Asc = (() => {
     const H = 3600e3;
     // feste Reihenfolge der Verteilung (Kürzel aus content.namen)
     const SK_ORDER = ['ics', 'vv', 'gk', 'gah', 'preis', 'forschung', 'tempo', 'foerd', 'metall', 'mineral', 'treibstoff'];
-    const ART = { neuaufbau: 'Neuaufbau', uebergang: 'Übergang', farm: 'Farmen' };
+    const ART = { neuaufbau: 'Neuaufbau', uebergang: 'Übergang', farm: 'Farmen', gruendung: 'Gründung' };
 
     const keyOf = (mult, betrieb) => `${mult ? 'mult' : 'add'}-${betrieb}`;
     const findVariante = (c, key) => (c?.varianten || []).find(v => v.key === key) || null;
