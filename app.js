@@ -198,7 +198,7 @@ async function viewLage() {
   const acc = `eq.${S.acc}`;
   const [heads, sess, ap, effs, effEnds, gds, movis] = await Promise.all([   // letztes Element loadDrift füllt S.drift (für overviewCard), kein Name nötig
     Cloud.q('state_latest', { account_id: acc, kind: 'eq.live', select: 'kind,collected_at,version' }),
-    loadSessions(),
+    loadSessionsBanner(),   // mit letztem Banner-Ereignis (bannerDue)
     loadActivePlan(),   // aktiver Bauplan für die Steuerung („bis #“, Start)
     ...loadEffects(acc),
     Cloud.q('getdata_state', { account_id: acc, select: 'at,colony,colonies,queues,jobs,wake,expires_at,ok_at,error,error_at' }).catch(() => []),
@@ -261,7 +261,7 @@ async function naechsterTransport(ap, d) {
 async function viewSteuerung() {
   const acc = `eq.${S.acc}`;
   const [sess, ap, dec, plans] = await Promise.all([
-    loadSessions(),
+    loadSessionsBanner(),   // mit letztem Banner-Ereignis (bannerDue)
     loadActivePlan(),
     loadDecisions().catch(() => []),
     Cloud.q('plans', { account_id: acc, order: 'created_at.desc', limit: 30,
@@ -693,7 +693,23 @@ const bannerLoginDev = sess => {
   const own = out.find(x => x.holds) || out.find(x => x.ab.state?.sleeping);   // holds = Gerät des Laufs
   return own && verCmp(own.ab.version, BANNER_SLEEP_VER) >= 0 ? own : null;
 };
-const bannerDue = sess => Math.max(0, ...sess.devs.filter(d => d.ab && isFresh(d.ab.at, 24 * 60)).map(d => +d.ab.state?.bannerDue || 0));
+// Fälligkeit der nächsten Banner (ms) oder 0. Ab 20.12.2026 (Befund Nutzer: Karte „fällig seit 22.10.“, obwohl am 19.12. 13:48
+// alle Votes erledigt waren): Jedes Gerät meldet die Zeit aus seinem eigenen localStorage; ein Gerät, das die Banner nicht selbst
+// gesehen hat (Home, Autobuilder 0.7.68), meldete noch die vom 22.10. – und bis dahin galt das Maximum aller Geräte. Jetzt zählt
+// zuerst das letzte Banner-Ereignis aller Geräte (sess.bannerEv, loadBannerEv): Banner da (höchstens 26 h alt) → fällig seit da;
+// wieder weg → frühestens weg + 25 h (Bonus-Nachricht hält 24 h, neue Banner etwa 1 h danach – Regel wie im Autobuilder).
+// Gerätezeiten nur, wenn sie nach diesem Ereignis liegen und höchstens 26 h überfällig sind.
+const BANNER_OLD = 26 * 3600e3;
+const bannerDue = sess => {
+  const now = Date.now(), ev = sess.bannerEv, t = ev ? new Date(ev.t).getTime() || 0 : 0, gone = !!ev && /wieder weg/i.test(ev.text || '');
+  if (ev && !gone && now - t < BANNER_OLD) return t;
+  const devs = sess.devs.filter(d => d.ab && isFresh(d.ab.at, 24 * 60)).map(d => +d.ab.state?.bannerDue || 0).filter(d => d > t && now - d < BANNER_OLD);
+  return Math.max(0, gone ? t + 25 * 3600e3 : 0, ...devs);
+};
+// letztes Banner-Ereignis (da, geändert, wieder weg) aller Geräte für bannerDue; Fehler → null (dann nur die Gerätezeiten)
+const loadBannerEv = () => Cloud.q('events', { account_id: `eq.${S.acc}`, kind: 'eq.banner', order: 't.desc', limit: 1, select: 't,text' })
+  .then(l => l[0] || null).catch(() => null);
+const loadSessionsBanner = () => Promise.all([loadSessions(), loadBannerEv()]).then(([s, e]) => Object.assign(s, { bannerEv: e }));
 const bannerLoginNow = sess => { const due = bannerDue(sess); return due && due < Date.now() + 15 * 60e3 ? bannerLoginDev(sess) : null; };
 // Nur sichtbar, wenn etwas zu tun ist: offene Votes (Knopf „Banner jetzt öffnen“) oder ein Login-Knopf für fällige Banner (Owner).
 // Reine Info „Nächste erwartet ab …“ ohne Knopf gibt keine Karte mehr (Cockpit-Umbau PR 4, Banner steht oben in der Lage).
