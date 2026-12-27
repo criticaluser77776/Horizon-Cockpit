@@ -53,20 +53,23 @@ function when(t) {
   return dt(d);
 }
 
-/* Anzeigenummern (B16): Pläne „Plan 1, 2, 3 …“ in der Reihenfolge ihres Anlegens, Optimierer-Läufe „Lauf 1, 2 …“ nach Datum.
-   Technische Kennungen (Plan-id/Hash, UUID, Lauf-id) nur im Klapper „Details“. Werden alte Pläne gelöscht (B15), rücken die
-   Nummern nach – sie sind nur Anzeige, gespeichert bleibt immer die Kennung. */
+/* Anzeigenummern (B16): Pläne „Plan 1, 2, 3 …“, Optimierer-Läufe „Lauf 1, 2 …“ nach Datum.
+   Technische Kennungen (Plan-id/Hash, UUID, Lauf-id) nur im Klapper „Details“. Die Plannummern sind seit 20.12.2026 fest
+   (Spalte plans.nr, Migration 20261220140001, nie wiederverwendet, auch nach dem Löschen alter Pläne). Rückfall auf die Position
+   nach created_at nur bei einer älteren Datenbank ohne die Spalte. */
 const NUMS = { acc: null, at: 0, plan: {}, run: {} };
 const RUN_RE = /\bauto-(\d{2})(\d{2})T(\d{2})(\d{2})\b/g;
 async function loadNums(force) {
   await loadKoloziel(force);
   if (!force && NUMS.acc === S.acc && Date.now() - NUMS.at < 30e3) return NUMS;
-  const rows = await Cloud.q('plans', { account_id: `eq.${S.acc}`, order: 'created_at.asc', limit: 1000, select: 'id,plan_hash,created_at,note' }).catch(() => null);
+  const abfrage = select => Cloud.q('plans', { account_id: `eq.${S.acc}`, order: 'created_at.asc', limit: 1000, select });
+  const rows = await abfrage('id,plan_hash,created_at,note,nr').catch(() => abfrage('id,plan_hash,created_at,note')).catch(() => null);
   if (!rows) return NUMS;
   const plan = {}, runs = new Set();
   rows.forEach((r, i) => {
-    plan[r.id] = i + 1;
-    if (r.plan_hash && !plan[r.plan_hash]) plan[r.plan_hash] = i + 1;
+    const nr = Number.isInteger(r.nr) ? r.nr : i + 1;
+    plan[r.id] = nr;
+    if (r.plan_hash && !plan[r.plan_hash]) plan[r.plan_hash] = nr;
     for (const m of String(r.note || '').matchAll(RUN_RE)) runs.add(m[0]);
   });
   const run = Object.fromEntries([...runs].sort().map((k, i) => [k, i + 1]));
