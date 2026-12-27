@@ -1191,8 +1191,11 @@ function archSperre(p, rows) {
   if (p.status === 'vorgemerkt') return 'vorgemerkt';
   return p.plan_hash && rows.some(k => k.status === 'vorgemerkt' && (k.kliste || []).some(g => g.id === p.plan_hash)) ? 'Glied der vorgemerkten Kette' : '';
 }
-// Neuester Entwurf je Art (ohne Kettenglieder): wird noch gebraucht, daher nie über „alle wählen“
-const archNeuester = rows => new Set(Object.values(rows.reduce((m, p) => { if (p.status === 'entwurf' && !p.kglied && !m[p.kind]) m[p.kind] = p.id; return m; }, {})));
+// Neue Entwürfe (ohne Kettenglieder): der neueste je Art und alle der letzten 3 Tage – werden meist noch gebraucht, daher nie über
+// „alle wählen“ (27.12.2026: Folgeplan, Testplan und Rückweg lagen gleichzeitig als Entwurf bereit)
+const archNeu = rows => { const art = new Set(), out = new Set();
+  for (const p of rows) if (p.status === 'entwurf' && !p.kglied && (!art.has(p.kind) || Date.now() - Date.parse(p.created_at) < 3 * 864e5)) { art.add(p.kind); out.add(p.id); }
+  return out; };
 // [1,2,3,5] → „Plan 1–3, 5“
 function planBereiche(nrs) {
   const out = [];
@@ -1203,7 +1206,7 @@ const archWahl = (A, akt) => (A.rows || []).filter(p => A.sel.has(p.id) && !arch
 function archivBody() {
   const A = archState(), rows = A.rows, own = isOwner();
   if (!rows) return '<p class="muted small">Lädt …</p>';
-  const zahl = rows.reduce((m, p) => { m[p.status] = (m[p.status] || 0) + 1; return m; }, {}), neu = archNeuester(rows);
+  const zahl = rows.reduce((m, p) => { m[p.status] = (m[p.status] || 0) + 1; return m; }, {}), neu = archNeu(rows);
   const sts = Object.keys(zahl).sort((a, b) => ARCH_ORDER.indexOf(a) - ARCH_ORDER.indexOf(b));
   const list = rows.filter(p => A.st.has(p.status));
   return `<div class="row wrap archst">${sts.map(s => `<button class="small" data-ast="${esc(s)}" aria-pressed="${A.st.has(s)}">${esc(s)} ${zahl[s]}</button>`).join('')}</div>
@@ -1211,7 +1214,7 @@ function archivBody() {
       <span class="row"><button class="small" id="archVerw"></button><button class="danger small" id="archDel"></button></span></div>` : ''}
     ${list.map(p => { const sp = archSperre(p, rows);
       return `<div class="list-item archrow">${own ? `<input type="checkbox" data-asel="${esc(p.id)}" aria-label="${esc(planLabel(p.id))} wählen"${sp ? ` disabled title="${esc(sp)}"` : A.sel.has(p.id) ? ' checked' : ''}>` : ''}
-        <details data-auf="${esc(p.id)}"${A.auf.has(p.id) ? ' open' : ''}><summary><b>${esc(planLabel(p.id))}</b> <span class="tag ${esc(p.status)}">${esc(p.status)}</span>${p.kind === 'build' ? '' : ` <span class="tag">${esc(KIND[p.kind] || p.kind)}</span>`}${neu.has(p.id) ? ' <span class="tag mittel">neuester Entwurf</span>' : ''}${sp ? ` <span class="tag">${esc(sp)}</span>` : ''}
+        <details data-auf="${esc(p.id)}"${A.auf.has(p.id) ? ' open' : ''}><summary><b>${esc(planLabel(p.id))}</b> <span class="tag ${esc(p.status)}">${esc(p.status)}</span>${p.kind === 'build' ? '' : ` <span class="tag">${esc(KIND[p.kind] || p.kind)}</span>`}${neu.has(p.id) ? ' <span class="tag mittel">neuer Entwurf</span>' : ''}${sp ? ` <span class="tag">${esc(sp)}</span>` : ''}
           <span class="muted small">${esc(dt(p.created_at))}</span><div class="small">${esc(tidy(p.title || '(ohne Titel)'))}</div></summary>${(A.opt.body || planDetails)(p)}</details></div>`; }).join('')
       || '<p class="muted small">Keine Pläne mit diesem Status.</p>'}`;
 }
@@ -1226,7 +1229,7 @@ function archivKnoepfe() {
   const nv = archWahl(A, 'verwerfen').length, nl = archWahl(A, 'loeschen').length;
   v.textContent = `Verwerfen (${nv})`; v.disabled = !nv; v.title = 'gilt nur für Entwürfe';
   l.textContent = `Löschen (${nl})`; l.disabled = !nl;
-  const neu = archNeuester(A.rows || []), box = [...document.querySelectorAll('#archBody [data-asel]:not(:disabled)')].filter(b => !neu.has(b.dataset.asel)), n = box.filter(b => b.checked).length;
+  const neu = archNeu(A.rows || []), box = [...document.querySelectorAll('#archBody [data-asel]:not(:disabled)')].filter(b => !neu.has(b.dataset.asel)), n = box.filter(b => b.checked).length;
   alle.checked = !!n && n === box.length; alle.indeterminate = !!n && n < box.length; alle.disabled = !box.length;
 }
 function archivZeigen() { const b = $('#archBody'); if (b) { b.innerHTML = archivBody(); archivWire(); } }
@@ -1250,7 +1253,7 @@ function archivWire() {
   root.querySelectorAll('[data-auf]').forEach(d => { d.ontoggle = () => { A.auf[d.open ? 'add' : 'delete'](d.dataset.auf); }; });
   if ($('#archAll')) {
     $('#archAll').onchange = e => {
-      const neu = archNeuester(A.rows);
+      const neu = archNeu(A.rows);
       root.querySelectorAll('[data-asel]:not(:disabled)').forEach(c => { c.checked = e.target.checked && !neu.has(c.dataset.asel); A.sel[c.checked ? 'add' : 'delete'](c.dataset.asel); });
       archivKnoepfe();
     };
@@ -1277,10 +1280,10 @@ async function archivAktion(akt) {
     const grund = gesperrt.length ? `Gesperrt, bleibt: ${gesperrt.map(g => `Plan ${g.nr} (${g.grund})`).join(', ')}` : '';
     if (!wahl.length) { alert(grund); return; }
     if (v.gesperrt?.length) throw new Error('Die Pläne haben sich gerade geändert – bitte noch einmal');
-    const neu = archNeuester(A.rows), nEnt = wahl.filter(p => p.status === 'entwurf').length, neuDabei = wahl.filter(p => neu.has(p.id));
+    const neu = archNeu(A.rows), nEnt = wahl.filter(p => p.status === 'entwurf').length, neuDabei = wahl.filter(p => neu.has(p.id));
     const lost = [v.executions ? `${v.executions} Ausführungen` : '', v.commands ? `${v.commands} Kommandos` : ''].filter(Boolean);
     const frage = [`${wahl.length === 1 ? '1 Plan' : `${wahl.length} Pläne`} ${akt === 'loeschen' ? 'endgültig löschen' : 'verwerfen'}?`, planBereiche(v.erlaubt),
-      neuDabei.length ? `Achtung, neuester Entwurf dabei: ${neuDabei.map(p => planLabel(p.id)).join(', ')}` : '', grund,
+      neuDabei.length ? `Achtung, neue Entwürfe dabei: ${neuDabei.map(p => planLabel(p.id)).join(', ')}` : '', grund,
       akt === 'loeschen' && nEnt && nEnt < wahl.length ? `Darunter ${nEnt} ${nEnt === 1 ? 'Entwurf' : 'Entwürfe'}.` : '',
       akt === 'loeschen' && lost.length ? `${lost.join(' und ')} bleiben erhalten, verlieren aber den Bezug zum Plan.` : '',
       akt === 'loeschen' ? 'Das lässt sich nicht rückgängig machen.' : ''].filter(Boolean).join('\n\n');
