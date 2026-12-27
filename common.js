@@ -1154,16 +1154,101 @@ const gainText = g => g?.deckung ? `Deckungstage bei T ${fmt(Math.abs(g.pctZ), 1
      g?.gain == null ? '' : `${g?.fehlt ? 'Rückfall, nur grob: ' : ''}SCOL ${fmt(Math.abs(g.gain), 1)} h ${g.gain >= 0 ? 'früher' : 'später'} (${fmt(Math.abs(g.pct), 1)} % der Restzeit)`].filter(Boolean).join(' · ');
 const gainOk = g => g?.pctZ != null ? g.pctZ >= PLAN_GAIN_MIN_PCT : g?.gain > PLAN_GAIN_MIN;
 
+// Aufgeklappte Bereiche der Pläne-Seite (<details data-merk="…">) merken: Sie bleiben beim stillen Neuladen und beim nächsten
+// Besuch offen. toggle steigt nicht auf, daher im Capture am Dokument.
+const AUF_KEY = 'hz.planAuf';
+const aufLesen = () => { try { const a = JSON.parse(localStorage.getItem(AUF_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+const aufAttr = k => ` data-merk="${esc(k)}"${aufLesen().includes(k) ? ' open' : ''}`;
+if (typeof document !== 'undefined') document.addEventListener('toggle', e => {
+  const k = e.target?.dataset?.merk;
+  if (!k) return;
+  const a = aufLesen().filter(x => x !== k);
+  if (e.target.open) a.push(k);
+  try { localStorage.setItem(AUF_KEY, JSON.stringify(a.slice(-100))); } catch { /* egal */ }
+}, true);
+
 // Herkunft und Klapper „Details“ eines Plans (B16): Notiz in Anzeigeform, darunter die technischen Kennungen.
 // Werft-/Def-Pläne: im Atlas die Vorschau aus details/werft.js, im Cockpit ein Link dorthin (Vorschau seit C1 im Atlas)
 const SRC = { optimizer: 'Optimierer', user: 'eigener Entwurf', claude: 'Claude' };
 const WERFT_KINDS = ['ship', 'defense', 'probe'];
 function planDetails(p) {
   if (!p.note && !p.plan_hash && !p.id) return '';
-  return `<details class="sub"><summary class="small muted">Details</summary>${p.note ? `<div class="small wrapall" style="white-space:pre-wrap">${esc(tidy(p.note))}</div>` : ''}
+  return `<details class="sub"${aufAttr(`d:${p.id}`)}><summary class="small muted">Details</summary>${p.note ? `<div class="small wrapall" style="white-space:pre-wrap">${esc(tidy(p.note))}</div>` : ''}
     <div class="small muted wrapall">Plan-id ${esc(p.plan_hash || '–')} · Datensatz ${esc(p.id)}${p.parent_id ? ` · Vorlage ${esc(p.parent_id)}` : ''}</div></details>`
     + (ATLAS ? (window.HzWerftCockpit?.details(p) || '')
       : WERFT_KINDS.includes(p.kind) ? `<div class="small"><a href="details/#/werft" target="_blank" rel="noopener">Schritte und Auftragsliste im Atlas →</a></div>` : '');
+}
+
+/* ---------- Pläne-Seite oben (Pläne aufräumen, Paket 3, 27.12.2026) – Cockpit und Atlas gleich ----------
+   Vorgemerkter Plan bzw. Kette und alle noch gebrauchten Entwürfe mit den Knöpfen direkt daneben; Langes eingeklappt.
+   Gebraucht = archNeu (neuester je Art und alle der letzten 3 Tage, ohne Kettenglieder) plus der angebotene Plan; alles andere
+   steht im Archiv darunter. ctx = { own, offerId, kRun, info(p), extra(p) }: info = Zusatzzeile, extra = Zusatz in der Knopfzeile. */
+// „Neuer Plan verfügbar“ (B14, 15.10.): Ein Optimierer-Entwurf zählt, wenn er mit Claude im Chat abgestimmt ist (payload.agreed,
+// push_plan.py --abgestimmt), kein Plan aktiv ist oder er das Ziel mindestens PLAN_GAIN_MIN_PCT % früher erreicht als der aktive Plan
+// (B1 29.10.2026; Rückfall ohne Zielzeit: SCOL mehr als PLAN_GAIN_MIN h früher). Eigene Entwürfe (source user) und Ketten zählen nicht.
+function newPlanOffer(plans, active, gains) {
+  const draft = plans.find(p => p.kind === 'build' && p.status === 'entwurf' && p.source !== 'user' && !p.kliste && !p.kglied && gains[p.id]?.better);
+  if (!draft) return null;
+  const g = gains[draft.id];
+  if (!g.agreed && !gainOk(g) && active) return null;
+  return { draft, ...g };
+}
+// plans absteigend nach created_at
+function planGebraucht(plans, offerId) {
+  const neu = archNeu(plans);
+  return plans.filter(p => p.status === 'entwurf' && (neu.has(p.id) || p.id === offerId));
+}
+// Knöpfe eines Plans je Status, nur Owner; Kettenglieder startet die Kette selbst
+function planKnoepfe(p, own, verwerfen) {
+  if (!own || p.kglied) return '';
+  const b = (act, text, cls) => `<button type="button"${cls ? ` class="${cls}"` : ''} data-act="${act}" data-id="${esc(p.id)}">${text}</button>`;
+  if (p.status === 'vorgemerkt') return b('zuruecknehmen', 'Vormerk zurücknehmen');
+  if (p.status !== 'entwurf') return '';
+  return (p.kliste ? b('vormerken', 'Kette freigeben (nach dem Reset)', 'primary')
+    : b('freigegeben', 'Freigeben', 'primary') + (p.kind === 'build' ? b('vormerken', 'Nach dem Reset starten') : ''))
+    + (verwerfen ? b('verworfen', 'Verwerfen') : '');
+}
+// R7: höchstens ein Plan ist vorgemerkt; bei einer Kette ist er der Kettenkopf
+function planVormerkKarte(p, ctx) {
+  if (!p) return '';
+  return `<div class="card warn"><div class="row between"><h2>Vorgemerkt: ${esc(planLabel(p.id))}</h2><span class="tag vorgemerkt">vorgemerkt</span></div>
+    <p class="small">${esc(tidy(p.title || ''))}</p><p><b>${esc(vormerkTxt(p))}</b> <span class="muted small">(Vormerk ${esc(when(p.status_at))})</span></p>
+    <div class="row planbtn">${planKnoepfe(p, ctx.own)}${ctx.extra?.(p) || ''}</div>
+    ${p.kliste ? ketteGlieder(p.kliste, ctx.kRun) : ''}${ctx.info?.(p) || ''}
+    <p class="muted small">${p.kliste ? 'Die Kette bleibt vorgemerkt, solange sie läuft; abbrechen mit „Vormerk zurücknehmen“, „Stopp“ oder Option „Aufstieg automatisch“ aus. ' : ''}Der aktive Plan läuft weiter, bis der Autobuilder den Reset erkennt (Heimat des aktiven Plans nicht mehr im Account).</p></div>`;
+}
+function planEntwurf(p, g, ctx) {
+  return `<div class="list-item"><div class="row between">
+      <span><b>${esc(planLabel(p.id))}</b> <span class="tag">${esc(KIND[p.kind] || p.kind)}</span>${p.id === ctx.offerId ? ' <span class="tag mittel">empfohlen</span>' : ''}</span>
+      <span class="muted small">${esc(SRC[p.source] || p.source)} · ${esc(when(p.created_at))}${p.parent_id ? ` · aus ${esc(planLabel(p.parent_id))}` : ''}</span></div>
+    <div class="small">${esc(tidy(p.title || '(ohne Titel)'))}</div>
+    ${g?.agreed ? '<div class="small">Mit Claude im Chat abgestimmt</div>' : ''}
+    ${gainText(g) ? `<div class="small ${gainOk(g) ? 'ok' : ''}">Gegen den aktiven Plan: ${esc(gainText(g))}</div>` : ''}
+    <div class="row planbtn">${planKnoepfe(p, ctx.own, true)}${ctx.extra?.(p) || ''}</div>
+    ${planTeilHtml(g?.teil)}${ctx.info?.(p) || ''}
+    ${p.kliste ? `<details class="sub"${aufAttr(`k:${p.id}`)}><summary class="small muted">Kette mit ${p.kliste.length} Gliedern</summary>${ketteGlieder(p.kliste, ctx.kRun)}</details>` : ''}
+    ${planDetails(p)}</div>`;
+}
+function planEntwurfKarte(plans, gains, ctx) {
+  const list = planGebraucht(plans, ctx.offerId);
+  return `<div class="card"><h2>Entwürfe${list.length ? ` <span class="muted small">${list.length}</span>` : ''}</h2>
+    ${list.length ? list.map(p => planEntwurf(p, gains[p.id], ctx)).join('') : '<p class="muted small">Kein offener Entwurf.</p>'}
+    <p class="muted small">Hier stehen der neueste je Art und alle der letzten 3 Tage, ältere im Archiv unten (Filter „entwurf“).</p>${ctx.foot || ''}</div>`;
+}
+// Knöpfe mit data-act anbinden (oben und in aufgeklappten Archivzeilen). onclick statt Listener: erneutes Anbinden feuert nicht doppelt
+function planWire(root, rows, { gains = {}, sess } = {}) {
+  root.querySelectorAll('button[data-act]').forEach(b => { b.onclick = async () => {
+    const act = b.dataset.act, id = b.dataset.id, p = rows.find(x => x.id === id);
+    if (!p && act !== 'abgebrochen') return;
+    if (act === 'vormerken') return vormerkPlan(p);
+    if (act === 'zuruecknehmen') return unvormerkPlan(p);
+    if (act === 'freigegeben' && p.kind === 'build') return takeNewPlan({ draft: p, teil: gains[id]?.teil }, sess);   // F4: danach direkt übernehmen
+    const frage = { freigegeben: `${planLabel(id)} freigeben? Die Skripte dürfen ihn danach ausführen (Start nur per Kommando).`,
+      verworfen: `${planLabel(id)} verwerfen?`, abgebrochen: `${planLabel(id)} abbrechen? Laufende Skripte halten an.` }[act];
+    if (!confirm(frage)) return;
+    try { await Cloud.rpc('plan_status', { p_id: id, p_status: act }); S.planCache = null; toast('Gespeichert'); route(true); }
+    catch (e) { toast(e.message); }
+  }; });
 }
 
 /* ---------- Archiv mit Mehrfachauswahl (Pläne aufräumen, Paket 2, 27.12.2026) – Cockpit und Atlas gleich ----------

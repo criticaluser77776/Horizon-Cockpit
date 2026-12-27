@@ -1,7 +1,8 @@
 'use strict';
-/* Horizon Atlas – Reiter Pläne (Archiv, lesend gespiegelt) und Werft/Def, Plan-Editor #/plaene/edit/<id> (D2, 17.10.2026).
-   Abbrechen, „bis #“, Start/Stopp bleiben im Cockpit; hier schreibt nur der Owner: Freigeben, Vormerken, Plan-Editor (legt einen
-   Entwurf an) und das Archiv mit Verwerfen/Löschen (gemeinsamer Code in ../common.js, archivCard). */
+/* Horizon Atlas – Reiter Pläne (aktiver Plan, vorgemerkt, Entwürfe, Archiv) und Werft/Def, Plan-Editor #/plaene/edit/<id> (D2, 17.10.2026).
+   Abbrechen, „bis #“, Start/Stopp bleiben im Cockpit (Steuerung); hier schreibt nur der Owner: Freigeben, Vormerken, Verwerfen
+   (Karten aus ../common.js, planVormerkKarte/planEntwurfKarte), Plan-Editor (legt einen Entwurf an) und das Archiv mit
+   Verwerfen/Löschen (archivCard). */
 
 /* ---------- Planabweichung (B4, 14.10.) ----------
    public.plan_abweichung rechnet je Schritt Plan-Start gegen echten Start (executions) und überfällige offene Schritte;
@@ -496,12 +497,12 @@ function regelWire(el, settings) {
   });
 }
 
-const ATLAS_RUN = p => ['freigegeben', 'aktiv', 'vorgemerkt'].includes(p.status);
 async function viewPlans(rest = []) {
   if (rest[0] === 'edit' && rest[1]) return viewPlanEdit(rest[1]);
   const acc = `eq.${S.acc}`;
   const [plans, heads, sess, W, homes, pl, accs, gds] = await Promise.all([
-    Cloud.q('plans', { account_id: acc, kind: 'eq.build', order: 'created_at.desc', limit: 200,
+    // alle Arten: die Entwürfe oben zeigen wie im Cockpit auch Werft/Def
+    Cloud.q('plans', { account_id: acc, order: 'created_at.desc', limit: 200,
       select: 'id,kind,source,status,title,note,plan_hash,parent_id,created_at,approved_at,status_at,vormerk,aufstieg:payload->aufstieg,regel:payload->transportRegel,kliste:payload->kette->liste,kglied:payload->kettenglied' }),
     Cloud.q('plans', { account_id: acc, kind: 'eq.build', status: 'in.(freigegeben,aktiv)', order: 'approved_at.desc.nullslast', limit: 1, select: 'id,status,title,plan_hash' }),
     loadSessions(),
@@ -514,7 +515,7 @@ async function viewPlans(rest = []) {
   ]);
   const settings = accs?.[0]?.settings || null;
   if (S.home?.acc !== S.acc) { const st = homes?.[0]?.start; S.home = { acc: S.acc, name: st?.planet || '', coords: st?.coords || '' }; }
-  if (plans.some(p => !planNo(p.id))) await loadNums(true);
+  if ([...plans, ...heads].some(p => !planNo(p.id))) await loadNums(true);
   const head = heads[0];
   if (head && S.planCache?.id !== head.id) S.planCache = { id: head.id, payload: (await Cloud.q('plans', { id: `eq.${head.id}`, select: 'payload' }))[0]?.payload };
   const active = head ? { ...head, payload: S.planCache.payload } : null;
@@ -525,7 +526,14 @@ async function viewPlans(rest = []) {
   ]) : [[], null];
   const drift = drift0?.plan === active?.id ? drift0 : null;
   const gains = await draftGains(plans, active, drift).catch(() => ({}));
+  const offer = newPlanOffer(plans, active, gains);
   const own = isOwner();
+  // laufendes Kettenglied (L2): Plan-id des Autobuilders (Halter) bzw. plan_hash des aktiven Plans
+  const kRun = sess.devs.find(x => x.holds)?.ab?.state?.plan || head?.plan_hash || null;
+  const regelZeile = p => p.regel ? `<div class="small">Transport-Regelset: <b>${esc(HZ_SIMPARAMS.regelName(p.regel) || 'eigene Werte')}</b></div>` : '';
+  const herkunft = p => `<div class="muted small">${esc(SRC[p.source] || p.source)} · ${esc(dt(p.created_at))}${p.parent_id ? ` · aus ${esc(planLabel(p.parent_id))}` : ''}${p.approved_at ? ` · freigegeben ${esc(dt(p.approved_at))}` : ''}${p.status !== 'entwurf' && p.status_at ? ` · ${esc(p.status)} ${esc(dt(p.status_at))}` : ''}</div>`;
+  const editLink = p => own && p.kind === 'build' && p.plan_hash
+    ? `<a class="small" href="#/plaene/edit/${esc(p.id)}">${['abgebrochen', 'erledigt', 'verworfen'].includes(p.status) ? 'Plan neu starten / ändern' : 'Planschritte ändern (neuer Entwurf)'}</a>` : '';
   let html = '';
   // Lokale Vorschau (nur localhost): ?testplan=<Fixture> zeigt einen Testplan aus Horiversum/tests/fixtures statt des aktiven
   // Plans (M5: Kolonie-Testplan plan-kolonie); Ausführungen und Lauf bleiben die echten
@@ -542,53 +550,41 @@ async function viewPlans(rest = []) {
     const multi = planMulti(plan), tabs = multi ? planTabs(plan, S.home) : null, tab = multi ? planTabCur(tabs) : null;
     const ex = testPlan ? [] : execs;
     const LT = planLive(plan, planStepDone(plan, hst, ex), ex, hst);
-    html += `<div class="cols2"><div class="card"><div class="row between"><h2>${testPlan ? `Testplan ${esc(tpn)} <span class="tag">lokal</span>` : `${esc(planLabel(active.id))} <span class="tag ${esc(active.status)}">${esc(active.status)}</span>`}</h2>
-      <span class="small">${COCKPIT_LINK('#/plaene', '„bis #“, Start/Stopp im Cockpit')}</span></div>
+    const row = testPlan ? null : plans.find(p => p.id === head.id);   // Zeile des aktiven Plans (Herkunft, Regelset, Kette, Details)
+    // Kopf kurz, Schrittliste eingeklappt (Paket 3): darunter stehen ohne Scrollen Vorgemerkt und Entwürfe
+    html += `<div class="card"><div class="row between"><h2>${testPlan ? `Testplan ${esc(tpn)} <span class="tag">lokal</span>` : `${esc(planLabel(active.id))} <span class="tag ${esc(active.status)}">${esc(active.status)}</span>`}</h2>
+      <span class="small">${COCKPIT_LINK('#/steuerung', '„bis #“, Start/Stopp im Cockpit')}</span></div>
       <p class="small">${esc(tidy(testPlan ? `${plan.created || ''} · id ${plan.id}` : active.title || ''))}</p>${runBody(sess, { drift: false })}
+      ${row ? `${row.kliste ? ketteGlieder(row.kliste, kRun) : ''}${regelZeile(row)}${herkunft(row)}<div class="row planbtn">${editLink(row)}</div>${planDetails(row)}` : ''}
+      <details class="sub"${aufAttr('atlas:schritte')}><summary><b>Alle ${plan.steps.length} Planschritte mit Ausführungen${plan.transporte?.length ? `, dazu ${plan.transporte.length} Transporte` : ''}</b></summary>
       ${multi ? `<h3>Imperium</h3>${planEmpire(plan, tabs, planStepDone(plan, hst, ex), LT, Date.now(), !!hst?.colony)}${planTabsHtml(tabs, tab)}`
         : `<div class="small muted" style="margin:4px 0">Planet ${esc((plan.planet || S.home)?.name || 'Heimat')} ${esc((plan.planet || S.home)?.coords || '')} · Forschung gilt für alle Planeten („global“)</div>`}
       <div class="small muted" style="margin:4px 0">${PLAN_LIVE_NOTE}</div>
-      <h3>${multi && tab !== 'alle' ? `${esc(tabs.find(t => t.k === tab).t)}: ${plan.steps.filter((s, i) => planInTab(plan, tab, s, i + 1)).length} von` : 'Alle'} ${plan.steps.length} Planschritte mit Ausführungen${plan.transporte?.length ? `, dazu ${plan.transporte.length} Transporte` : ''}</h3>${stepsTable(plan, hst, ex, W, tab, LT, { all: true, marks: 'farben', home: S.home })}</div>
-      <div class="stack">${driftCard(drift, false)}</div></div>`;
-  } else html += `<div class="card"><h2>Bauplan</h2><p class="muted">Kein freigegebener Bauplan. Freigeben unten unter „Alle Baupläne“ oder im Cockpit: ${COCKPIT_LINK('#/plaene', 'Pläne')}</p></div>`;
-  // laufendes Kettenglied (L2): Plan-id des Autobuilders (Halter) bzw. plan_hash des aktiven Plans
-  const kRun = sess.devs.find(x => x.holds)?.ab?.state?.plan || head?.plan_hash || null;
-  const item = p => `<div class="list-item"><div class="row between">
-      <span><b>${esc(planLabel(p.id))}</b> <span class="tag">${esc(KIND[p.kind] || p.kind)}</span></span><span class="tag ${esc(p.status)}">${esc(p.status)}</span></div>
-      <div class="small">${esc(tidy(p.title || '(ohne Titel)'))}</div>${itemBody(p)}</div>`;
-  // Inhalt eines Plans ohne Kopf: in der Liste oben und in der aufgeklappten Archivzeile gleich
-  const itemBody = p => `
+      ${multi && tab !== 'alle' ? `<h3>${esc(tabs.find(t => t.k === tab).t)}: ${plan.steps.filter((s, i) => planInTab(plan, tab, s, i + 1)).length} von ${plan.steps.length} Planschritten</h3>` : ''}
+      ${stepsTable(plan, hst, ex, W, tab, LT, { all: true, marks: 'farben', home: S.home })}</details></div>`;
+  } else html += `<div class="card"><h2>Bauplan</h2><p class="muted">Kein freigegebener Bauplan. Freigeben unten unter „Entwürfe“; Übernehmen und Start danach im Cockpit: ${COCKPIT_LINK('#/steuerung', 'Steuerung')}</p></div>`;
+  const ctx = { own, offerId: offer?.draft.id, kRun, info: regelZeile, extra: editLink,
+    foot: `<p class="small">${COCKPIT_LINK('#/steuerung', 'Übernehmen und Start im Cockpit (Steuerung)')}</p>` };
+  const vorm = plans.find(p => p.kind === 'build' && p.status === 'vorgemerkt');   // R7: höchstens einer
+  html += planVormerkKarte(vorm, ctx) + planEntwurfKarte(plans, gains, ctx) + driftCard(drift, false);
+  html += simlaufCard(pl, own);
+  html += regelCard(settings, plan, own);
+  // Inhalt einer aufgeklappten Archivzeile: Freigeben/Ändern älterer Pläne (Paket 2)
+  const archBody = p => `
       ${gainText(gains[p.id]) ? `<div class="small ${gainOk(gains[p.id]) ? 'ok' : ''}">Gegen den aktiven Plan: ${esc(gainText(gains[p.id]))}</div>` : ''}
       ${planTeilHtml(gains[p.id]?.teil)}
       ${p.status === 'vorgemerkt' ? `<div class="small"><b>${esc(vormerkTxt(p))}</b></div>` : ''}
       ${p.kglied ? `<div class="small"><b>${esc(ketteGliedTxt(p.kglied))}</b></div>` : ''}${p.kliste ? ketteGlieder(p.kliste, kRun) : ''}
-      ${p.regel ? `<div class="small">Transport-Regelset: <b>${esc(HZ_SIMPARAMS.regelName(p.regel) || 'eigene Werte')}</b></div>` : ''}
-      <div class="muted small">${esc(SRC[p.source] || p.source)} · ${esc(dt(p.created_at))}${p.parent_id ? ` · aus ${esc(planLabel(p.parent_id))}` : ''}${p.approved_at ? ` · freigegeben ${esc(dt(p.approved_at))}` : ''}${p.status !== 'entwurf' && p.status_at ? ` · ${esc(p.status)} ${esc(dt(p.status_at))}` : ''}</div>
+      ${regelZeile(p)}${herkunft(p)}
       ${p.kglied || p.kliste ? '' : planDetails(p)}
-      ${own && p.kind === 'build' ? `<div class="row between" style="margin-top:6px">${p.plan_hash ? `<a class="small" href="#/plaene/edit/${esc(p.id)}">${['abgebrochen', 'erledigt', 'verworfen'].includes(p.status) ? 'Plan neu starten / ändern' : 'Planschritte ändern (neuer Entwurf)'}</a>` : '<span></span>'}
-        <span class="row" style="gap:6px">${p.status === 'entwurf' && p.kliste ? `<button class="primary small" data-vm="${esc(p.id)}">Kette freigeben (nach dem Reset)</button>`
-          : p.status === 'entwurf' && !p.kglied ? `<button class="primary small" data-go="${esc(p.id)}">Freigeben</button><button class="small" data-vm="${esc(p.id)}">Nach dem Reset starten</button>` : ''}
-        ${p.status === 'vorgemerkt' ? `<button class="small" data-vmoff="${esc(p.id)}">Vormerk zurücknehmen</button>` : ''}
-        </span></div>` : ''}`;
-  html += simlaufCard(pl, own);
-  html += regelCard(settings, plan, own);
-  // oben nur, was läuft, vorgemerkt ist oder als neuester Entwurf wartet; alle anderen im Archiv (Paket 2, 27.12.2026)
-  const neuester = plans.find(p => p.status === 'entwurf' && !p.kglied), oben = plans.filter(p => ATLAS_RUN(p) || p === neuester);
-  html += `<div class="card"><h2>Baupläne</h2>
-    <p class="muted small">Laufend, vorgemerkt und der neueste Entwurf; ältere im Archiv darunter. Nach dem Freigeben: Übernehmen, „bis #“ und Start im Cockpit.</p>
-    ${oben.length ? oben.map(item).join('') : '<p class="muted">Kein laufender Plan und kein Entwurf.</p>'}</div>`;
-  const wireItems = (root, rows) => {
-    root.querySelectorAll('button[data-go]').forEach(b => { b.onclick = () => takeNewPlan({ draft: rows.find(x => x.id === b.dataset.go), teil: gains[b.dataset.go]?.teil }, sess); });
-    root.querySelectorAll('button[data-vm]').forEach(b => { b.onclick = () => vormerkPlan(rows.find(x => x.id === b.dataset.vm)); });
-    root.querySelectorAll('button[data-vmoff]').forEach(b => { b.onclick = () => unvormerkPlan(rows.find(x => x.id === b.dataset.vmoff)); });
-  };
+      ${own && p.kind === 'build' ? `<div class="row between planbtn">${editLink(p) || '<span></span>'}<span class="row" style="gap:6px">${planKnoepfe(p, own)}</span></div>` : ''}`;
   await archivLaden().catch(() => {});
-  html += archivCard({ body: itemBody, wire: wireItems });
+  html += archivCard({ body: archBody, wire: (root, rows) => planWire(root, rows, { gains, sess }) });
   $('#view').innerHTML = html;
   planTabsWire($('#view'));
   simlaufWire($('#view'), pl);
   regelWire($('#view'), settings);
-  wireItems($('#view'), plans);
+  planWire($('#view'), plans, { gains, sess });
   archivWire();   // danach: Knöpfe in Archivzeilen brauchen die Zeilen des Archivs (auch andere Arten)
 }
 

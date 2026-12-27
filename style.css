@@ -115,7 +115,10 @@ label.f input, label.f select { width: 100%; }
 .list-item { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .list-item:last-child { border-bottom: 0; }
 /* Archiv alter Pläne (Paket 2): Häkchen links, Zeile aufklappbar; Leiste mit den Knöpfen bleibt beim Scrollen sichtbar */
-details.arch > summary { cursor: pointer; }
+details.arch > summary, details.plgesamt > summary { cursor: pointer; }
+/* Pläne oben kompakt (Paket 3): Knöpfe direkt unter Titel und Gewinn */
+.planbtn { margin-top: 6px; }
+.planbtn:empty { display: none; }
 .archst { margin: 10px 0 4px; }
 .archst button[aria-pressed="false"] { opacity: .5; }
 .archbar { position: sticky; top: calc(50px + env(safe-area-inset-top)); z-index: 2; background: var(--panel); padding: 8px 0; border-bottom: 1px solid var(--line); }

@@ -894,19 +894,8 @@ ${tgt.ab?.state?.hand || ''}`
   } catch (e) { toast(e.message); }
 }
 
-// „Neuer Plan verfügbar – starten?“ (B14, 15.10.): Im Cockpit erscheinen nur bessere Pläne. Ein Optimierer-Entwurf zählt,
-// wenn er mit Claude im Chat abgestimmt ist (payload.agreed, push_plan.py --abgestimmt), kein Plan aktiv ist oder er das SCOL
-// das Ziel mindestens PLAN_GAIN_MIN_PCT % früher erreicht als der aktive Plan (B1 29.10.2026, Zeit bis zum Ziel; Rückfall ohne Zielzeit:
-// SCOL mehr als PLAN_GAIN_MIN h früher) – verglichen mit dessen erwartetem Ende laut Live-Stand
-// (Planstart + hours + Startverzug + Rückstand bzw. − Vorlauf aus plan_abweichung, B4). Schlechtere Entwürfe sind ausgeblendet
-// (push_plan.py legt solche seit B14 gar nicht mehr an); eigene Entwürfe (source user, „Planschritte ändern“) bleiben sichtbar.
-function newPlanOffer(plans, active, gains) {
-  const draft = plans.find(p => p.kind === 'build' && p.status === 'entwurf' && p.source !== 'user' && !p.kliste && !p.kglied && gains[p.id]?.better);   // Ketten (L2) nur unter Pläne
-  if (!draft) return null;
-  const g = gains[draft.id];
-  if (!g.agreed && !gainOk(g) && active) return null;
-  return { draft, ...g };
-}
+// „Neuer Plan verfügbar – starten?“ (B14, Auswahl: newPlanOffer in common.js). Gewinn gegen das erwartete Ende des aktiven Plans
+// laut Live-Stand (Planstart + hours + Startverzug + Rückstand bzw. − Vorlauf aus plan_abweichung, B4)
 function newPlanCard(o, own) {
   if (!o) return '';
   const why = [o.agreed ? 'mit Claude im Chat abgestimmt' : '', gainText(o)].filter(Boolean).join(' · ');
@@ -931,9 +920,10 @@ function driftLine(d) {
   return `<p class="small">Abweichung: <b class="${cls}">${esc(lagText(d.lag))}</b>${d.due?.lag > 0 ? ` · überfällig #${esc(d.due.n)}` : ''} · ${atlas}</p>`;
 }
 
-/* ---------- Pläne (PR 6, 25.10.2026) ----------
-   Aufbau: Angebot „Neuer Plan“ (nur wenn besser) · Plan-Kopf (Status, „bis #“, Lauf, Abweichung) · je Planet eine Karte
-   (Bau/Forschung/Werft in Realzeit, nächste Planschritte, letzte Schritte; planetKarte mit opts.plan) · Entwürfe (der neueste je Art).
+/* ---------- Pläne (PR 6, 25.10.2026; oben kompakt: Paket 3, 27.12.2026) ----------
+   Aufbau: Plan-Kopf (Status, „bis #“, Lauf, Abweichung) · vorgemerkter Plan bzw. Kette · Entwürfe mit Knöpfen (planVormerkKarte,
+   planEntwurfKarte in common.js) · Ascension · eingeklappt Gesamtablauf und je Planet eine Karte (Bau/Forschung/Werft in Realzeit,
+   nächste Planschritte; planetKarte mit opts.plan) · Archiv.
    „bis #“ ist hier global (Tipp auf einen Schritt, Start unter Steuerung); Reiter je Planet gibt es im Cockpit nicht mehr. */
 /* Karte „Ascension“ (13.11.2026): Phase jetzt, nächster Aufstieg, Supremum 1 / Farmen ab; Zeitplan aus wissen/ascension (nicht öffentlich),
    Rechnung in ascension.js, Details im Atlas (#/ascension). Fehlt der Schlüssel oder schlägt etwas fehl, bleibt die Karte weg. */
@@ -966,7 +956,7 @@ async function viewPlans(rest = []) {
   if (rest[0] === 'edit' && rest[1]) { location.replace(`details/#/plaene/edit/${encodeURIComponent(rest[1])}`); return; }
   const acc = `eq.${S.acc}`;
   let [plans, heads, sess, W, lives, gds, effs, effEnds] = await Promise.all([
-    Cloud.q('plans', { account_id: acc, order: 'created_at.desc', limit: 30,
+    Cloud.q('plans', { account_id: acc, status: 'in.(entwurf,vorgemerkt)', order: 'created_at.desc', limit: 60,
       select: 'id,kind,source,status,title,note,plan_hash,parent_id,created_at,approved_at,status_at,vormerk,aufstieg:payload->aufstieg,kliste:payload->kette->liste,kglied:payload->kettenglied' }),
     Cloud.q('plans', { account_id: acc, kind: 'eq.build', status: 'in.(freigegeben,aktiv)', order: 'approved_at.desc.nullslast', limit: 1,
       select: 'id,status,title,plan_hash' }),
@@ -979,7 +969,7 @@ async function viewPlans(rest = []) {
   await ensureSnap(lives[0]).catch(() => {});
   const d = lives[0] ? S.snap?.data : null;
   if (S.home?.acc !== S.acc) { const st = d?.start; S.home = { acc: S.acc, name: st?.planet || '', coords: st?.coords || '' }; }
-  if (plans.some(p => !planNo(p.id))) await loadNums(true);   // neuer Plan seit dem letzten Zählen
+  if ([...plans, ...heads].some(p => !planNo(p.id))) await loadNums(true);   // neuer Plan seit dem letzten Zählen
   // Plan-Inhalt (bis ca. 30 KB) nur einmal je Plan laden
   const head = heads[0];
   if (head && S.planCache?.id !== head.id) S.planCache = { id: head.id, payload: (await Cloud.q('plans', { id: `eq.${head.id}`, select: 'payload' }))[0]?.payload };
@@ -992,11 +982,9 @@ async function viewPlans(rest = []) {
     loadDrift(true),
   ]);
   const drift = drift0?.plan === active?.id ? drift0 : null;
-  // B14: nur bessere Entwürfe zeigen (Karte und Liste); Gewinn gegen das erwartete Ende des aktiven Plans
+  // Gewinn je Entwurf gegen das erwartete Ende des aktiven Plans; alle gebrauchten Entwürfe stehen oben, auch schlechtere (Paket 3)
   const gains = await draftGains(plans, active, drift).catch(() => ({}));
   const offer = newPlanOffer(plans, active, gains);
-  const hidden = plans.filter(p => gains[p.id] && !gains[p.id].better);
-  plans = plans.filter(p => !hidden.includes(p));
   const own = isOwner();
   // Stand des Autobuilders für diesen Plan (Lauf-Halter bevorzugt), Erledigt-Logik und Live-Zeitplan
   let hst = {}, planCards = '', askCtx = {}, gesamt = null;
@@ -1009,42 +997,27 @@ async function viewPlans(rest = []) {
     const gd = gds[0] || null, home = planHomeCoords(plan, gd, pl[0]?.coords), cur = d?.start?.coords;
     const by = feedByPlanet(plan, planFeed(plan, execs, sess, gd), home, pl);
     askCtx = Object.fromEntries(pl.map(p => [p.coords, askPlanetPayload(p, by[p.coords], active.id, plan.steps)]));
-    const effByPl = planetEffects(effs, effEnds), po = planOpen();
-    planCards = pl.map(p => `<details class="plfold" data-plopen="${esc(p.coords)}"${po[p.coords] === false ? '' : ' open'}><summary><b>${esc(p.name || p.coords)}</b> <span class="muted small">${esc(p.coords)}</span>${planetTag(p)}${p.coords === cur ? ' <span title="im Spiel gewählt">◉</span>' : ''}</summary>`
+    const effByPl = planetEffects(effs, effEnds);
+    planCards = pl.map(p => `<details class="plfold"${aufAttr(`pl:${p.coords}`)}><summary><b>${esc(p.name || p.coords)}</b> <span class="muted small">${esc(p.coords)}</span>${planetTag(p)}${p.coords === cur ? ' <span title="im Spiel gewählt">◉</span>' : ''}</summary>`
       + planetKarte(p, by[p.coords], { research: by[p.coords].some(r => r.q === 'r'), effects: effByPl[p.coords],
       steps: plan.steps, current: p.coords === cur, plan: { plan, st: hst, execs, W, LT, home } }) + '</details>').join('');
     gesamt = () => stepsTable(plan, hst, execs, W, 'alle', LT, { gesamt: { last: 5, hide: planHide() }, home: { coords: home, name: S.home?.name } });
   }
-  // B15: je Art nur der neueste Entwurf (der angebotene steht schon oben im Angebot); alle anderen im Archiv darunter (Paket 2)
-  const kinds = new Set(), list = [];   // plans ist nach created_at absteigend sortiert
-  for (const p of plans) if (p.status === 'entwurf' && !kinds.has(p.kind)) { kinds.add(p.kind); if (p.id !== offer?.draft.id) list.push(p); }
   const vorm = plans.find(p => p.kind === 'build' && p.status === 'vorgemerkt');   // R7: höchstens einer
   const kRun = sess.devs.find(x => x.holds)?.ab?.state?.plan || active?.plan_hash || null;   // laufendes Kettenglied (L2)
-  const vormCard = vorm ? `<div class="card warn"><div class="row between"><h2>Vorgemerkt: ${esc(planLabel(vorm.id))}</h2><span class="tag vorgemerkt">vorgemerkt</span></div>
-      <p class="small">${esc(tidy(vorm.title || ''))}</p><p><b>${esc(vormerkTxt(vorm))}</b> <span class="muted small">(Vormerk ${esc(when(vorm.status_at))})</span></p>
-      ${vorm.kliste ? ketteGlieder(vorm.kliste, kRun) : ''}
-      <p class="muted small">${vorm.kliste ? 'Die Kette bleibt vorgemerkt, solange sie läuft; abbrechen mit Zurücknehmen, „Stopp“ oder Option „Aufstieg automatisch“ aus. ' : ''}Der aktive Plan läuft weiter, bis der Autobuilder den Reset erkennt (Heimat des aktiven Plans nicht mehr im Account).</p>
-      ${own ? `<div class="row"><button data-act="zuruecknehmen" data-id="${esc(vorm.id)}">Zurücknehmen</button></div>` : ''}</div>` : '';
-  const item = p => `<div class="list-item"><div class="row between">
-      <span><b>${esc(planLabel(p.id))}</b> <span class="tag">${esc(KIND[p.kind] || p.kind)}</span></span><span class="muted small">${esc(when(p.created_at))}</span></div>
-      <div class="small">${esc(tidy(p.title || '(ohne Titel)'))}</div>
-      ${gainText(gains[p.id]) ? `<div class="small ${gainOk(gains[p.id]) ? 'ok' : ''}">Gegen den aktiven Plan: ${esc(gainText(gains[p.id]))}</div>` : ''}
-      ${planTeilHtml(gains[p.id]?.teil)}${p.kglied ? `<div class="small"><b>${esc(ketteGliedTxt(p.kglied))}</b></div>` : p.kliste ? ketteGlieder(p.kliste, kRun) : ''}${p.kglied ? '' : planDetails(p)}
-      ${own && p.kglied ? '' : own && p.kliste ? `<div class="row" style="margin-top:6px"><button class="primary" data-act="vormerken" data-id="${esc(p.id)}">Kette freigeben (nach dem Reset)</button>
-        <button data-act="verworfen" data-id="${esc(p.id)}">Verwerfen</button></div>` : own ? `<div class="row" style="margin-top:6px"><button class="primary" data-act="freigegeben" data-id="${esc(p.id)}">Freigeben</button>
-        ${p.kind === 'build' ? `<button data-act="vormerken" data-id="${esc(p.id)}">Nach dem Reset starten</button>` : ''}
-        <button data-act="verworfen" data-id="${esc(p.id)}">Verwerfen</button></div>` : ''}
-    </div>`;
+  const ctx = { own, offerId: offer?.draft.id, kRun,
+    foot: '<p class="small"><a href="#/steuerung">Übernehmen und Start: Steuerung →</a> · <a href="details/#/plaene" target="_blank" rel="noopener">Pläne im Atlas →</a></p>' };
   const archBody = p => `<div class="small muted">${esc(SRC[p.source] || p.source)}${p.parent_id ? ` · aus ${esc(planLabel(p.parent_id))}` : ''}${p.approved_at ? ` · freigegeben ${esc(dt(p.approved_at))}` : ''}${p.status !== 'entwurf' && p.status_at ? ` · ${esc(p.status)} ${esc(dt(p.status_at))}` : ''}</div>`
     + `${p.kglied ? `<div class="small">${esc(ketteGliedTxt(p.kglied))}</div>` : p.kliste ? ketteGlieder(p.kliste, kRun) : ''}${planDetails(p)}`;
   const [ascHtml] = await Promise.all([ascensionKarte(), archivLaden().catch(() => {})]);
-  $('#view').innerHTML = (offer ? `<div class="card warn small"><a href="#/steuerung">Neuer Plan verfügbar: ${esc(planLabel(offer.draft.id))} – Freigabe in der Steuerung →</a></div>` : '') + vormCard + planKopfCard(active, sess, own, drift, hst) + ascHtml + (gesamt ? planGesamtCard(gesamt) : '')
+  // oben: was läuft, vorgemerkt ist und die Entwürfe; Schrittlisten und Planetenkarten darunter eingeklappt (Paket 3)
+  $('#view').innerHTML = planKopfCard(active, sess, own, drift, hst) + planVormerkKarte(vorm, ctx) + planEntwurfKarte(plans, gains, ctx) + ascHtml
+    + (gesamt ? planGesamtCard(gesamt) : '')
     + (plan && !pl.length ? '<p class="small muted pad">Noch keine Planetendaten (Live-Stand fehlt).</p>' : planCards)
-    + `<div class="card"><h2>Entwürfe</h2>${list.length ? list.map(item).join('') : `<p class="muted small">Kein offener Entwurf.${hidden.length ? ` (${hidden.length} schlechtere ausgeblendet)` : ''}</p>`}
-    <p class="small"><a href="details/#/plaene" target="_blank" rel="noopener">Pläne im Atlas →</a></p></div>` + archivCard({ body: archBody });
+    + archivCard({ body: archBody });
+  planWire($('#view'), plans, { gains, sess });
   archivWire();
   bindAsk($('#view'), c => askCtx[c]);
-  $('#view').querySelectorAll('details[data-plopen]').forEach(x => x.addEventListener('toggle', () => planOpenSet(x.dataset.plopen, x.open)));
   $('#view').querySelectorAll('button[data-phide]').forEach(b => b.addEventListener('click', () => {
     const h = planHide(), k = b.dataset.phide;
     h[k] = !h[k];
@@ -1052,17 +1025,6 @@ async function viewPlans(rest = []) {
     b.setAttribute('aria-pressed', String(!h[k]));
     $('#plGesamt').innerHTML = gesamt();
     bindPlanSteps();
-  }));
-  $('#view').querySelectorAll('button[data-act]').forEach(b => b.addEventListener('click', async () => {
-    const act = b.dataset.act, p = plans.find(x => x.id === b.dataset.id);
-    if (act === 'vormerken' && p?.kind === 'build') return vormerkPlan(p);
-    if (act === 'zuruecknehmen' && p) return unvormerkPlan(p);
-    if (act === 'freigegeben' && p?.kind === 'build') return takeNewPlan({ draft: p, teil: gains[p.id]?.teil }, sess);   // F4: danach direkt übernehmen
-    const q = { freigegeben: 'Plan freigeben? Die Skripte dürfen ihn danach ausführen (Start nur per Kommando).',
-      verworfen: 'Entwurf verwerfen?', abgebrochen: 'Plan abbrechen? Laufende Skripte halten an.' }[act];
-    if (!confirm(q)) return;
-    try { await Cloud.rpc('plan_status', { p_id: b.dataset.id, p_status: act }); toast('Gespeichert'); route(); }
-    catch (e) { toast(e.message); }
   }));
   // Tipp auf einen Planschritt = „bis #“ (gemeinsamer Zustand S.abSel); gestartet wird im Reiter Steuerung
   function bindPlanSteps(root = $('#view')) {
@@ -1074,21 +1036,16 @@ async function viewPlans(rest = []) {
   }
   bindPlanSteps();
 }
-/* Gesamtablauf oben im Reiter Pläne (Umbau 2 U3, Nutzer 30.10.2026): alle Planeten nach Live-Zeit (stepsTable gesamt), Schalter blenden
-   Faktorwechsel, Transporte und Schiffbau aus (Wahl in localStorage hz.planHide); Planeten-Karten darunter einklappbar (hz.planOpen). */
+/* Gesamtablauf im Reiter Pläne (Umbau 2 U3, Nutzer 30.10.2026): alle Planeten nach Live-Zeit (stepsTable gesamt), Schalter blenden
+   Faktorwechsel, Transporte und Schiffbau aus (Wahl in localStorage hz.planHide). Gesamtablauf und Planeten-Karten sind eingeklappt,
+   Aufgeklapptes bleibt offen (aufAttr in common.js, Paket 3). */
 const planHide = () => { try { return JSON.parse(localStorage.getItem('hz.planHide') || '{}') || {}; } catch { return {}; } };
-const planOpen = () => { try { return JSON.parse(localStorage.getItem('hz.planOpen') || '{}') || {}; } catch { return {}; } };
-function planOpenSet(c, on) {
-  const o = planOpen();
-  o[c] = on;
-  try { localStorage.setItem('hz.planOpen', JSON.stringify(o)); } catch { /* egal */ }
-}
 function planGesamtCard(gesamt) {
   const h = planHide(), btn = (k, t) => `<button type="button" data-phide="${k}" aria-pressed="${!h[k]}">${t}</button>`;
-  return `<div class="card"><h2>Gesamtablauf</h2>
+  return `<details class="card plgesamt"${aufAttr('gesamt')}><summary><b>Gesamtablauf</b> <span class="muted small">alle Planschritte</span></summary>
     <div class="kseg" style="margin:4px 0">${btn('fc', 'Faktor')}${btn('tr', 'Transport')}${btn('s', 'Schiffbau')}</div>
     <p class="small muted">Letzte 5 erledigte und alle laufenden und geplanten Schritte aller Planeten in der Reihenfolge der Ausführung (Live-Zeit). Tipp auf einen Schritt = „bis #“.</p>
-    <div id="plGesamt">${gesamt()}</div></div>`;
+    <div id="plGesamt">${gesamt()}</div></details>`;
 }
 
 /* ---------- Mehr: Geräte & Rechte, Gruppe, Abmelden ---------- */
