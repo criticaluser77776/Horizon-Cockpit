@@ -1,7 +1,7 @@
 'use strict';
 /* Horizon Atlas – Reiter Pläne (Archiv, lesend gespiegelt) und Werft/Def, Plan-Editor #/plaene/edit/<id> (D2, 17.10.2026).
-   Kopien aus cockpit/app.js (im Cockpit bis C1). Freigeben, Verwerfen, Abbrechen, „bis #“, Start/Stopp bleiben im Cockpit;
-   hier schreibt nur der Owner: Plan-Editor (legt einen Entwurf an) und Löschen älterer Pläne (plan_delete). */
+   Abbrechen, „bis #“, Start/Stopp bleiben im Cockpit; hier schreibt nur der Owner: Freigeben, Vormerken, Plan-Editor (legt einen
+   Entwurf an) und das Archiv mit Verwerfen/Löschen (gemeinsamer Code in ../common.js, archivCard). */
 
 /* ---------- Planabweichung (B4, 14.10.) ----------
    public.plan_abweichung rechnet je Schritt Plan-Start gegen echten Start (executions) und überfällige offene Schritte;
@@ -42,26 +42,6 @@ function driftCard(d, own) {
     ${driftSvg(d)}<p class="muted small">Kurve: Rückstand je gestartetem Schritt (über 0 = hinter dem Plan), gestrichelt die Meldegrenze ${esc(d.limit)} h.
       Ab da meldet Supabase „mittel“, je weitere ${esc(d.limit)} h erneut.</p>
     </div>`;
-}
-
-// B15: Plan endgültig löschen (nur Owner, nie freigegeben/aktiv; prüft auch die Datenbank). Erst zählen, was den Bezug verliert.
-async function deletePlan(p) {
-  if (!p) return;
-  try {
-    const n = await Cloud.rpc('plan_delete', { p_id: p.id });
-    const lost = [n.executions ? `${n.executions} Ausführungen` : '', n.commands ? `${n.commands} Kommandos` : '',
-      n.children ? `${n.children} abgeleitete Pläne` : ''].filter(Boolean);
-    if (!confirm(`${planLabel(p.id)} („${tidy(p.title || 'ohne Titel')}“, ${p.status}) endgültig löschen?${lost.length
-      ? `
-
-${lost.join(', ')} bleiben erhalten, verlieren aber den Bezug zu diesem Plan. Die Planabweichung dieses Plans lässt sich danach nicht mehr ansehen.`
-      : ''}
-
-Das lässt sich nicht rückgängig machen.`)) return;
-    await Cloud.rpc('plan_delete', { p_id: p.id, p_confirm: true });
-    NUMS.at = 0;   // Anzeigenummern neu zählen
-    toast('Gelöscht'); route();
-  } catch (e) { toast(e.message); }
 }
 
 /* ---------- Plan neu starten / Planschritte ändern (Paket F4, 13.10.) ----------
@@ -575,7 +555,9 @@ async function viewPlans(rest = []) {
   const kRun = sess.devs.find(x => x.holds)?.ab?.state?.plan || head?.plan_hash || null;
   const item = p => `<div class="list-item"><div class="row between">
       <span><b>${esc(planLabel(p.id))}</b> <span class="tag">${esc(KIND[p.kind] || p.kind)}</span></span><span class="tag ${esc(p.status)}">${esc(p.status)}</span></div>
-      <div class="small">${esc(tidy(p.title || '(ohne Titel)'))}</div>
+      <div class="small">${esc(tidy(p.title || '(ohne Titel)'))}</div>${itemBody(p)}</div>`;
+  // Inhalt eines Plans ohne Kopf: in der Liste oben und in der aufgeklappten Archivzeile gleich
+  const itemBody = p => `
       ${gainText(gains[p.id]) ? `<div class="small ${gainOk(gains[p.id]) ? 'ok' : ''}">Gegen den aktiven Plan: ${esc(gainText(gains[p.id]))}</div>` : ''}
       ${planTeilHtml(gains[p.id]?.teil)}
       ${p.status === 'vorgemerkt' ? `<div class="small"><b>${esc(vormerkTxt(p))}</b></div>` : ''}
@@ -583,25 +565,31 @@ async function viewPlans(rest = []) {
       ${p.regel ? `<div class="small">Transport-Regelset: <b>${esc(HZ_SIMPARAMS.regelName(p.regel) || 'eigene Werte')}</b></div>` : ''}
       <div class="muted small">${esc(SRC[p.source] || p.source)} · ${esc(dt(p.created_at))}${p.parent_id ? ` · aus ${esc(planLabel(p.parent_id))}` : ''}${p.approved_at ? ` · freigegeben ${esc(dt(p.approved_at))}` : ''}${p.status !== 'entwurf' && p.status_at ? ` · ${esc(p.status)} ${esc(dt(p.status_at))}` : ''}</div>
       ${p.kglied || p.kliste ? '' : planDetails(p)}
-      ${own ? `<div class="row between" style="margin-top:6px">${p.plan_hash ? `<a class="small" href="#/plaene/edit/${esc(p.id)}">${['abgebrochen', 'erledigt', 'verworfen'].includes(p.status) ? 'Plan neu starten / ändern' : 'Planschritte ändern (neuer Entwurf)'}</a>` : '<span></span>'}
+      ${own && p.kind === 'build' ? `<div class="row between" style="margin-top:6px">${p.plan_hash ? `<a class="small" href="#/plaene/edit/${esc(p.id)}">${['abgebrochen', 'erledigt', 'verworfen'].includes(p.status) ? 'Plan neu starten / ändern' : 'Planschritte ändern (neuer Entwurf)'}</a>` : '<span></span>'}
         <span class="row" style="gap:6px">${p.status === 'entwurf' && p.kliste ? `<button class="primary small" data-vm="${esc(p.id)}">Kette freigeben (nach dem Reset)</button>`
           : p.status === 'entwurf' && !p.kglied ? `<button class="primary small" data-go="${esc(p.id)}">Freigeben</button><button class="small" data-vm="${esc(p.id)}">Nach dem Reset starten</button>` : ''}
         ${p.status === 'vorgemerkt' ? `<button class="small" data-vmoff="${esc(p.id)}">Vormerk zurücknehmen</button>` : ''}
-        ${ATLAS_RUN(p) ? '' : `<button class="danger small" data-del="${esc(p.id)}">Löschen</button>`}</span></div>` : ''}</div>`;
+        </span></div>` : ''}`;
   html += simlaufCard(pl, own);
   html += regelCard(settings, plan, own);
-  html += `<div class="card"><h2>Alle Baupläne <span class="muted small">${plans.length}, neueste zuerst</span></h2>
-    <p class="muted small">Hier (Owner): Entwürfe freigeben (danach Übernehmen anbieten, „bis #“ und Start im Cockpit), als neuen Entwurf ändern, nicht laufende löschen. Verwerfen und Abbrechen im Cockpit.</p>
-    ${plans.length ? plans.map(item).join('') : '<p class="muted">Noch keine Pläne.</p>'}</div>`;
+  // oben nur, was läuft, vorgemerkt ist oder als neuester Entwurf wartet; alle anderen im Archiv (Paket 2, 27.12.2026)
+  const neuester = plans.find(p => p.status === 'entwurf' && !p.kglied), oben = plans.filter(p => ATLAS_RUN(p) || p === neuester);
+  html += `<div class="card"><h2>Baupläne</h2>
+    <p class="muted small">Laufend, vorgemerkt und der neueste Entwurf; ältere im Archiv darunter. Nach dem Freigeben: Übernehmen, „bis #“ und Start im Cockpit.</p>
+    ${oben.length ? oben.map(item).join('') : '<p class="muted">Kein laufender Plan und kein Entwurf.</p>'}</div>`;
+  const wireItems = (root, rows) => {
+    root.querySelectorAll('button[data-go]').forEach(b => { b.onclick = () => takeNewPlan({ draft: rows.find(x => x.id === b.dataset.go), teil: gains[b.dataset.go]?.teil }, sess); });
+    root.querySelectorAll('button[data-vm]').forEach(b => { b.onclick = () => vormerkPlan(rows.find(x => x.id === b.dataset.vm)); });
+    root.querySelectorAll('button[data-vmoff]').forEach(b => { b.onclick = () => unvormerkPlan(rows.find(x => x.id === b.dataset.vmoff)); });
+  };
+  await archivLaden().catch(() => {});
+  html += archivCard({ body: itemBody, wire: wireItems });
   $('#view').innerHTML = html;
   planTabsWire($('#view'));
   simlaufWire($('#view'), pl);
   regelWire($('#view'), settings);
-  $('#view').querySelectorAll('button[data-go]').forEach(b => b.addEventListener('click', () =>
-    takeNewPlan({ draft: plans.find(x => x.id === b.dataset.go), teil: gains[b.dataset.go]?.teil }, sess)));
-  $('#view').querySelectorAll('button[data-vm]').forEach(b => b.addEventListener('click', () => vormerkPlan(plans.find(x => x.id === b.dataset.vm))));
-  $('#view').querySelectorAll('button[data-vmoff]').forEach(b => b.addEventListener('click', () => unvormerkPlan(plans.find(x => x.id === b.dataset.vmoff))));
-  $('#view').querySelectorAll('button[data-del]').forEach(b => b.addEventListener('click', () => deletePlan(plans.find(x => x.id === b.dataset.del))));
+  wireItems($('#view'), plans);
+  archivWire();   // danach: Knöpfe in Archivzeilen brauchen die Zeilen des Archivs (auch andere Arten)
 }
 
 /* ---------- Atlas: Werft/Def (Paket E): Werft-, Verteidigungs- und Sondenpläne mit Vorschau der 8 Plätze (../werft.js) ---------- */
@@ -613,6 +601,6 @@ async function viewWerft() {
       <div class="muted small">${esc(SRC[p.source] || p.source)} · ${esc(dt(p.created_at))}${p.approved_at ? ` · freigegeben ${esc(dt(p.approved_at))}` : ''}</div>
       ${planDetails(p)}</div>`;
   const by = k => plans.filter(p => p.kind === k);
-  $('#view').innerHTML = `<div class="card"><h2>Werft, Verteidigung, Sonden</h2><p class="muted small">Pläne aus analyse/werft_plan.js; freigeben im Cockpit wie jeden Entwurf. Ausführer folgen mit Paket F (doku/stand/werft-def.md). „Schritte und Auftragsliste“ aufklappen zeigt die 8 Plätze.</p></div>
+  $('#view').innerHTML = `<div class="card"><h2>Werft, Verteidigung, Sonden</h2><p class="muted small">Pläne aus analyse/werft_plan.js; freigeben im Cockpit wie jeden Entwurf. Verwerfen und Löschen: Reiter Pläne, Archiv. Ausführer folgen mit Paket F (doku/stand/werft-def.md). „Schritte und Auftragsliste“ aufklappen zeigt die 8 Plätze.</p></div>
     <div class="cols2">${['ship', 'defense', 'probe'].map(k => `<div class="card"><h2>${esc(KIND[k])}</h2>${by(k).length ? by(k).map(item).join('') : '<p class="muted small">Keine.</p>'}</div>`).join('')}</div>`;
 }

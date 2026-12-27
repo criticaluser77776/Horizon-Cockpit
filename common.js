@@ -1166,6 +1166,133 @@ function planDetails(p) {
       : WERFT_KINDS.includes(p.kind) ? `<div class="small"><a href="details/#/werft" target="_blank" rel="noopener">Schritte und Auftragsliste im Atlas →</a></div>` : '');
 }
 
+/* ---------- Archiv mit Mehrfachauswahl (Pläne aufräumen, Paket 2, 27.12.2026) – Cockpit und Atlas gleich ----------
+   Alle nicht laufenden Pläne jeder Art, eingeklappt: Filter nach Status, Häkchen, ein Knopf Verwerfen bzw. Löschen für die Auswahl.
+   Beides läuft über die Owner-RPC plaene_aufraeumen: erst Vorschau (gesperrte Pläne mit Grund), nach der Rückfrage alles oder nichts.
+   Zustand in S.arch (offen, Filter, Auswahl, aufgeklappte Zeilen), damit das stille Neuladen nichts zurücksetzt; geladen wird erst
+   beim Aufklappen. opt = { body(p): Inhalt der aufgeklappten Zeile, wire(root, rows): Knöpfe darin anbinden }. */
+const ARCH_ORDER = ['abgebrochen', 'erledigt', 'verworfen', 'entwurf', 'vorgemerkt'];
+function archState() {
+  if (S.arch?.acc !== S.acc) S.arch = { acc: S.acc, open: false, at: 0, rows: null, st: new Set(['abgebrochen', 'erledigt', 'verworfen']), sel: new Set(), auf: new Set(), opt: {} };
+  return S.arch;
+}
+async function archivLaden() {
+  const A = archState();
+  if (!A.open || (A.rows && Date.now() - A.at < 60e3)) return;
+  A.rows = await Cloud.q('plans', { account_id: `eq.${S.acc}`, status: 'not.in.(freigegeben,aktiv)', order: 'created_at.desc', limit: 1000,
+    select: 'id,kind,source,status,title,note,plan_hash,parent_id,created_at,approved_at,status_at,vormerk,aufstieg:payload->aufstieg,regel:payload->transportRegel,kliste:payload->kette->liste,kglied:payload->kettenglied' });
+  A.at = Date.now();
+  const da = new Set(A.rows.map(p => p.id));
+  for (const id of [...A.sel]) if (!da.has(id)) A.sel.delete(id);
+  if (A.rows.some(p => !planNo(p.id))) await loadNums(true);
+}
+// Grund, warum ein Plan nicht wählbar ist (die Datenbank prüft dasselbe und zusätzlich, ob gerade ein Lauf damit arbeitet)
+function archSperre(p, rows) {
+  if (p.status === 'vorgemerkt') return 'vorgemerkt';
+  return p.plan_hash && rows.some(k => k.status === 'vorgemerkt' && (k.kliste || []).some(g => g.id === p.plan_hash)) ? 'Glied der vorgemerkten Kette' : '';
+}
+// Neuester Entwurf je Art (ohne Kettenglieder): wird noch gebraucht, daher nie über „alle wählen“
+const archNeuester = rows => new Set(Object.values(rows.reduce((m, p) => { if (p.status === 'entwurf' && !p.kglied && !m[p.kind]) m[p.kind] = p.id; return m; }, {})));
+// [1,2,3,5] → „Plan 1–3, 5“
+function planBereiche(nrs) {
+  const out = [];
+  for (const n of [...nrs].sort((a, b) => a - b)) { const l = out[out.length - 1]; if (l && l[1] === n - 1) l[1] = n; else out.push([n, n]); }
+  return 'Plan ' + out.map(([a, b]) => a === b ? a : `${a}–${b}`).join(', ');
+}
+const archWahl = (A, akt) => (A.rows || []).filter(p => A.sel.has(p.id) && !archSperre(p, A.rows) && (akt !== 'verwerfen' || p.status === 'entwurf'));
+function archivBody() {
+  const A = archState(), rows = A.rows, own = isOwner();
+  if (!rows) return '<p class="muted small">Lädt …</p>';
+  const zahl = rows.reduce((m, p) => { m[p.status] = (m[p.status] || 0) + 1; return m; }, {}), neu = archNeuester(rows);
+  const sts = Object.keys(zahl).sort((a, b) => ARCH_ORDER.indexOf(a) - ARCH_ORDER.indexOf(b));
+  const list = rows.filter(p => A.st.has(p.status));
+  return `<div class="row wrap archst">${sts.map(s => `<button class="small" data-ast="${esc(s)}" aria-pressed="${A.st.has(s)}">${esc(s)} ${zahl[s]}</button>`).join('')}</div>
+    ${own ? `<div class="row between archbar"><label class="row small"><input type="checkbox" id="archAll"> alle angezeigten</label>
+      <span class="row"><button class="small" id="archVerw"></button><button class="danger small" id="archDel"></button></span></div>` : ''}
+    ${list.map(p => { const sp = archSperre(p, rows);
+      return `<div class="list-item archrow">${own ? `<input type="checkbox" data-asel="${esc(p.id)}" aria-label="${esc(planLabel(p.id))} wählen"${sp ? ` disabled title="${esc(sp)}"` : A.sel.has(p.id) ? ' checked' : ''}>` : ''}
+        <details data-auf="${esc(p.id)}"${A.auf.has(p.id) ? ' open' : ''}><summary><b>${esc(planLabel(p.id))}</b> <span class="tag ${esc(p.status)}">${esc(p.status)}</span>${p.kind === 'build' ? '' : ` <span class="tag">${esc(KIND[p.kind] || p.kind)}</span>`}${neu.has(p.id) ? ' <span class="tag mittel">neuester Entwurf</span>' : ''}${sp ? ` <span class="tag">${esc(sp)}</span>` : ''}
+          <span class="muted small">${esc(dt(p.created_at))}</span><div class="small">${esc(tidy(p.title || '(ohne Titel)'))}</div></summary>${(A.opt.body || planDetails)(p)}</details></div>`; }).join('')
+      || '<p class="muted small">Keine Pläne mit diesem Status.</p>'}`;
+}
+const archivCard = opt => {
+  const A = archState();
+  A.opt = opt || {};
+  return `<details class="card arch" id="planArch"${A.open ? ' open' : ''}><summary><b>Archiv: alte Pläne und Entwürfe</b>${isOwner() ? ' <span class="muted small">verwerfen, löschen</span>' : ''}</summary><div id="archBody">${A.open ? archivBody() : ''}</div></details>`;
+};
+function archivKnoepfe() {
+  const A = archState(), v = $('#archVerw'), l = $('#archDel'), alle = $('#archAll');
+  if (!v) return;
+  const nv = archWahl(A, 'verwerfen').length, nl = archWahl(A, 'loeschen').length;
+  v.textContent = `Verwerfen (${nv})`; v.disabled = !nv; v.title = 'gilt nur für Entwürfe';
+  l.textContent = `Löschen (${nl})`; l.disabled = !nl;
+  const neu = archNeuester(A.rows || []), box = [...document.querySelectorAll('#archBody [data-asel]:not(:disabled)')].filter(b => !neu.has(b.dataset.asel)), n = box.filter(b => b.checked).length;
+  alle.checked = !!n && n === box.length; alle.indeterminate = !!n && n < box.length; alle.disabled = !box.length;
+}
+function archivZeigen() { const b = $('#archBody'); if (b) { b.innerHTML = archivBody(); archivWire(); } }
+function archivWire() {
+  const A = archState(), box = $('#planArch'), root = $('#archBody');
+  if (!box) return;
+  box.ontoggle = async () => {
+    if (A.open === box.open) return;
+    A.open = box.open;
+    if (!A.open) return;
+    archivZeigen();
+    try { await archivLaden(); archivZeigen(); } catch (e) { root.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  };
+  root.querySelectorAll('[data-ast]').forEach(b => { b.onclick = () => {
+    const s = b.dataset.ast;
+    if (A.st.has(s)) { A.st.delete(s); for (const p of A.rows) if (p.status === s) A.sel.delete(p.id); }   // Ausgeblendetes nie mitlöschen
+    else A.st.add(s);
+    archivZeigen();
+  }; });
+  root.querySelectorAll('[data-asel]').forEach(c => { c.onchange = () => { A.sel[c.checked ? 'add' : 'delete'](c.dataset.asel); archivKnoepfe(); }; });
+  root.querySelectorAll('[data-auf]').forEach(d => { d.ontoggle = () => { A.auf[d.open ? 'add' : 'delete'](d.dataset.auf); }; });
+  if ($('#archAll')) {
+    $('#archAll').onchange = e => {
+      const neu = archNeuester(A.rows);
+      root.querySelectorAll('[data-asel]:not(:disabled)').forEach(c => { c.checked = e.target.checked && !neu.has(c.dataset.asel); A.sel[c.checked ? 'add' : 'delete'](c.dataset.asel); });
+      archivKnoepfe();
+    };
+    $('#archVerw').onclick = () => archivAktion('verwerfen');
+    $('#archDel').onclick = () => archivAktion('loeschen');
+  }
+  A.opt.wire?.(root, A.rows || []);
+  archivKnoepfe();
+}
+async function archivAktion(akt) {
+  const A = archState(), tun = akt === 'loeschen' ? 'löschen' : 'verwerfen';
+  let wahl = archWahl(A, akt);
+  if (!wahl.length || A.busy) return;
+  A.busy = true;
+  try {
+    const ruf = conf => Cloud.rpc('plaene_aufraeumen', { p_ids: wahl.map(p => p.id), p_aktion: akt, p_confirm: conf });
+    let v = await ruf(false);
+    const gesperrt = v.gesperrt || [];
+    if (gesperrt.length) {   // gesperrte weglassen, mit Grund nennen; Zählung für den Rest neu holen
+      const weg = new Set(gesperrt.map(g => g.nr));
+      wahl = wahl.filter(p => !weg.has(planNo(p.id)));
+      v = wahl.length ? await ruf(false) : v;
+    }
+    const grund = gesperrt.length ? `Gesperrt, bleibt: ${gesperrt.map(g => `Plan ${g.nr} (${g.grund})`).join(', ')}` : '';
+    if (!wahl.length) { alert(grund); return; }
+    if (v.gesperrt?.length) throw new Error('Die Pläne haben sich gerade geändert – bitte noch einmal');
+    const neu = archNeuester(A.rows), nEnt = wahl.filter(p => p.status === 'entwurf').length, neuDabei = wahl.filter(p => neu.has(p.id));
+    const lost = [v.executions ? `${v.executions} Ausführungen` : '', v.commands ? `${v.commands} Kommandos` : ''].filter(Boolean);
+    const frage = [`${wahl.length === 1 ? '1 Plan' : `${wahl.length} Pläne`} ${akt === 'loeschen' ? 'endgültig löschen' : 'verwerfen'}?`, planBereiche(v.erlaubt),
+      neuDabei.length ? `Achtung, neuester Entwurf dabei: ${neuDabei.map(p => planLabel(p.id)).join(', ')}` : '', grund,
+      akt === 'loeschen' && nEnt && nEnt < wahl.length ? `Darunter ${nEnt} ${nEnt === 1 ? 'Entwurf' : 'Entwürfe'}.` : '',
+      akt === 'loeschen' && lost.length ? `${lost.join(' und ')} bleiben erhalten, verlieren aber den Bezug zum Plan.` : '',
+      akt === 'loeschen' ? 'Das lässt sich nicht rückgängig machen.' : ''].filter(Boolean).join('\n\n');
+    if (!confirm(frage)) return;
+    await ruf(true);
+    for (const p of wahl) { A.sel.delete(p.id); A.auf.delete(p.id); }
+    A.at = 0; NUMS.at = 0; S.planCache = null;
+    toast(`${planBereiche(v.erlaubt)} ${akt === 'loeschen' ? 'gelöscht' : 'verworfen'}`);
+    route(true);
+  } catch (e) { toast(`${tun[0].toUpperCase()}${tun.slice(1)} nicht möglich: ${e.message}`); } finally { A.busy = false; }
+}
+
 /* ---------- Planabweichung (B4): Stundentexte ---------- */
 const hrs = h => `${fmt(Math.abs(h), 1)} h`;
 const lagText = h => h == null ? '–' : h >= 0.05 ? `Plan läuft ${hrs(h)} nach` : h <= -0.05 ? `Plan läuft ${hrs(h)} vor` : 'genau im Plan';

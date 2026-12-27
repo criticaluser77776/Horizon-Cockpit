@@ -114,6 +114,16 @@ label.f input, label.f select { width: 100%; }
 .err { color: var(--bad); }
 .list-item { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .list-item:last-child { border-bottom: 0; }
+/* Archiv alter Pläne (Paket 2): Häkchen links, Zeile aufklappbar; Leiste mit den Knöpfen bleibt beim Scrollen sichtbar */
+details.arch > summary { cursor: pointer; }
+.archst { margin: 10px 0 4px; }
+.archst button[aria-pressed="false"] { opacity: .5; }
+.archbar { position: sticky; top: calc(50px + env(safe-area-inset-top)); z-index: 2; background: var(--panel); padding: 8px 0; border-bottom: 1px solid var(--line); }
+@media (min-width: 900px) { .archbar { top: 95px; } }
+.archrow { display: flex; gap: 10px; align-items: flex-start; }
+.archrow > details { flex: 1; min-width: 0; }
+.archrow > details > summary { cursor: pointer; overflow-wrap: anywhere; }
+.archrow input, .archbar input { width: 20px; height: 20px; margin: 1px 0 0; flex: none; }
 .ev.unseen { font-weight: 600; }
 .ev { touch-action: pan-y; }
 .ev.dismissed { opacity: .55; }

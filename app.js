@@ -1015,10 +1015,9 @@ async function viewPlans(rest = []) {
       steps: plan.steps, current: p.coords === cur, plan: { plan, st: hst, execs, W, LT, home } }) + '</details>').join('');
     gesamt = () => stepsTable(plan, hst, execs, W, 'alle', LT, { gesamt: { last: 5, hide: planHide() }, home: { coords: home, name: S.home?.name } });
   }
-  // B15: je Art nur der neueste Entwurf (der angebotene steht schon oben im Angebot); ältere Pläne und Löschen im Atlas
+  // B15: je Art nur der neueste Entwurf (der angebotene steht schon oben im Angebot); alle anderen im Archiv darunter (Paket 2)
   const kinds = new Set(), list = [];   // plans ist nach created_at absteigend sortiert
   for (const p of plans) if (p.status === 'entwurf' && !kinds.has(p.kind)) { kinds.add(p.kind); if (p.id !== offer?.draft.id) list.push(p); }
-  const old = plans.filter(p => p.id !== active?.id && p.id !== offer?.draft.id && !list.includes(p));
   const vorm = plans.find(p => p.kind === 'build' && p.status === 'vorgemerkt');   // R7: höchstens einer
   const kRun = sess.devs.find(x => x.holds)?.ab?.state?.plan || active?.plan_hash || null;   // laufendes Kettenglied (L2)
   const vormCard = vorm ? `<div class="card warn"><div class="row between"><h2>Vorgemerkt: ${esc(planLabel(vorm.id))}</h2><span class="tag vorgemerkt">vorgemerkt</span></div>
@@ -1036,11 +1035,14 @@ async function viewPlans(rest = []) {
         ${p.kind === 'build' ? `<button data-act="vormerken" data-id="${esc(p.id)}">Nach dem Reset starten</button>` : ''}
         <button data-act="verworfen" data-id="${esc(p.id)}">Verwerfen</button></div>` : ''}
     </div>`;
-  const ascHtml = await ascensionKarte();
+  const archBody = p => `<div class="small muted">${esc(SRC[p.source] || p.source)}${p.parent_id ? ` · aus ${esc(planLabel(p.parent_id))}` : ''}${p.approved_at ? ` · freigegeben ${esc(dt(p.approved_at))}` : ''}${p.status !== 'entwurf' && p.status_at ? ` · ${esc(p.status)} ${esc(dt(p.status_at))}` : ''}</div>`
+    + `${p.kglied ? `<div class="small">${esc(ketteGliedTxt(p.kglied))}</div>` : p.kliste ? ketteGlieder(p.kliste, kRun) : ''}${planDetails(p)}`;
+  const [ascHtml] = await Promise.all([ascensionKarte(), archivLaden().catch(() => {})]);
   $('#view').innerHTML = (offer ? `<div class="card warn small"><a href="#/steuerung">Neuer Plan verfügbar: ${esc(planLabel(offer.draft.id))} – Freigabe in der Steuerung →</a></div>` : '') + vormCard + planKopfCard(active, sess, own, drift, hst) + ascHtml + (gesamt ? planGesamtCard(gesamt) : '')
     + (plan && !pl.length ? '<p class="small muted pad">Noch keine Planetendaten (Live-Stand fehlt).</p>' : planCards)
     + `<div class="card"><h2>Entwürfe</h2>${list.length ? list.map(item).join('') : `<p class="muted small">Kein offener Entwurf.${hidden.length ? ` (${hidden.length} schlechtere ausgeblendet)` : ''}</p>`}
-    <p class="small"><a href="details/#/plaene" target="_blank" rel="noopener">${old.length ? `Ältere Pläne (${old.length}) und Löschen` : 'Alle Pläne'} im Atlas →</a></p></div>`;
+    <p class="small"><a href="details/#/plaene" target="_blank" rel="noopener">Pläne im Atlas →</a></p></div>` + archivCard({ body: archBody });
+  archivWire();
   bindAsk($('#view'), c => askCtx[c]);
   $('#view').querySelectorAll('details[data-plopen]').forEach(x => x.addEventListener('toggle', () => planOpenSet(x.dataset.plopen, x.open)));
   $('#view').querySelectorAll('button[data-phide]').forEach(b => b.addEventListener('click', () => {
