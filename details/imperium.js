@@ -207,7 +207,9 @@ function overviewCard(sess, d, live, abLive, nm, W) {
       const net = (rate[x] || 0) - (use[x] || 0), now = Math.min((stock[x] || 0) + net * hrs, cap[x] || Infinity);
       return { x, now, net, full: net > 0 && cap[x] ? (cap[x] - now) / net * 3600 : null };
     });
-    html += `<table class="small"><tr class="muted"><td>${pl.length > 1 ? `Imperium (${pl.length} Planeten)` : 'Rohstoffe'}</td><td class="num">Bestand</td><td class="num">Förderung</td></tr>${rows.map(({ x, now, net, full }) =>
+    // Im Kreislauf (Reset alle paar Sekunden) wäre die Hochrechnung aus dem Live-Stand erfunden (28.12.2026)
+    if (S.kreis) html += `<p class="small">Kreislauf: Aufstieg <b>${esc(fmt(S.kreis.n))}</b>${S.kreis.ap != null ? `, AP-Summe <b>${esc(fmt(S.kreis.ap, 0))}</b>` : ''} · ${pl.length} Planeten. <span class="muted">Rohstoffe und Stufen wechseln mit jedem Reset und werden deshalb nicht hochgerechnet.</span></p>`;
+    else html += `<table class="small"><tr class="muted"><td>${pl.length > 1 ? `Imperium (${pl.length} Planeten)` : 'Rohstoffe'}</td><td class="num">Bestand</td><td class="num">Förderung</td></tr>${rows.map(({ x, now, net, full }) =>
       `<tr><td>${x}${full == null ? '' : `<div class="muted">voll in ${dur(full)}</div>`}</td><td class="num">${fmt(now)}</td><td class="num muted">${net >= 0 ? '+' : ''}${fmt(net)}/h</td></tr>`).join('')}</table>`;
     const col = d.empire?.colony, ab = pl.map(p => ausbau(d, p, W)), abFrom = ab.find(a => a.from !== 'Snapshot');
     const slots = ab.length && ab.every(a => a.slots) ? { n: ab.reduce((s, a) => s + a.slots.n, 0), exact: ab.every(a => a.slots.exact) } : null;

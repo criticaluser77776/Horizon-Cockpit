@@ -58,6 +58,6 @@ async function fillUseCard() {
 
 
 async function viewVerbrauch() {
-  $('#view').innerHTML = '<div class="card" id="useCard"><h2>Verbrauch</h2><p class="muted small">wird geladen …</p></div>';
+  $('#view').innerHTML = '<div class="card" id="useCard"><h2>Verbrauch</h2><p class="muted small">wird geladen …</p></div>' + dsCard();   // Datenstand: datenstand.js
   await fillUseCard();
 }

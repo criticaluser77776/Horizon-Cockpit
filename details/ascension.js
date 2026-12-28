@@ -121,7 +121,9 @@
   }
 
   window.viewAscension = async function () {
-    $('#view').innerHTML = '<div id="ascBody"><p class="muted pad">Lädt …</p></div>';
+    // Kreislauf (live, datenstand.js) über dem Zeitplan; der Zeitplan ist seit dem Kreislauf überholt (28.12.2026)
+    $('#view').innerHTML = '<div id="ascKreis"></div><div id="ascBody"><p class="muted pad">Lädt …</p></div>';
+    dsKreisCard().then(h => { if ($('#ascKreis')) $('#ascKreis').innerHTML = h; }).catch(() => { });
     const row = await loadAsc();
     let c = row?.content;
     if (typeof c === 'string') { try { c = JSON.parse(c); } catch { c = null; } }

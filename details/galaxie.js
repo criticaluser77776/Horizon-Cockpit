@@ -43,13 +43,13 @@ async function loadSysData(sys) {
 async function homeCoords() {
   let sel = S.planet;
   if (sel == null) try { sel = localStorage.getItem('hz-planet'); } catch { /* egal */ }
-  if (/^\d+:\d+:\d+$/.test(sel || '')) return sel;
   if (S.home?.acc !== S.acc) {
     const r = await Cloud.q('state_latest', { account_id: `eq.${S.acc}`, kind: 'eq.live', select: 'start:data->start->>coords,pl:data->empire->planets' }).catch(() => []);
     const pl = Array.isArray(r[0]?.pl) ? r[0].pl : [];
-    S.home = { acc: S.acc, coords: pl.find(p => /^\d+:\d+:\d+$/.test(p?.coords || ''))?.coords || r[0]?.start || null };
+    S.home = { acc: S.acc, eigene: pl.map(p => p?.coords), coords: pl.find(p => /^\d+:\d+:\d+$/.test(p?.coords || ''))?.coords || r[0]?.start || null };
   }
-  return S.home.coords;
+  // gemerkter Planet nur, solange er noch uns gehört (nach Umzug oder Reset nicht mehr, 28.12.2026)
+  return S.home.eigene?.includes(sel) ? sel : S.home.coords;
 }
 
 // freie Planeten nach der Regel sortiert; CLPL zählt nur mit Prospektionsbericht
@@ -95,7 +95,8 @@ async function viewGalaxy(rest = []) {
   ]);
   S.oeKoord = oe?.zeitung ? oeByKoord(oe.zeitung) : null;
   const hm = /^(\d+):(\d+):(\d+)$/.exec(home || '');
-  const withPl = systems.filter(hasPlanets);
+  // das eigene System auch, wenn es im Spiel unerforscht ist (ohne Sternwarte): die eigenen Planeten kommen aus dem Imperium
+  const withPl = systems.filter(x => hasPlanets(x) || (hm && x.galaxy === +hm[1] && x.system === +hm[2]));
   let g = +rest[0], s = +rest[1];
   if (!(g >= 1 && g <= 99)) {
     let last = S.galView;
@@ -171,7 +172,7 @@ function systemCard(S0, g, s, hm) {
     ${changes.length > 10 ? `<details class="sub" data-open="syschg"${S.plOpen?.syschg ? ' open' : ''}><summary class="small">ältere (${changes.length - 10}${changes.length >= 60 ? '+' : ''})</summary><table class="small chg">${changes.slice(10).map(chRow).join('')}</table></details>` : ''}`
     : '<p class="small muted">Noch keine Änderungen.</p>';
   return `<div class="card" id="sysCard"><h2>System ${sys.galaxy}:${sys.system} <span class="muted small">${esc(sys.name)} · ${sys.explored ? `${n} Planet${n === 1 ? '' : 'en'}` : 'unerforscht'} · erfasst ${esc(ago(sys.last_seen))}</span></h2>
-    ${!sys.explored ? '<p class="small warn">Das System gilt im Spiel als unerforscht (Sternwarte fehlt oder steht auf Faktor 0) – keine Planeten.</p>' : ''}
+    ${!sys.explored ? `<p class="small warn">Das System gilt im Spiel als unerforscht (Sternwarte fehlt oder steht auf Faktor 0)${n ? ' – gezeigt werden nur die eigenen Planeten laut Imperium' : ' – keine Planeten'}.</p>` : ''}
     <p class="small galbar">Planeten-DB: <a href="#/planeten">Suche</a> · <a href="#/planeten/statistik">Statistik</a> · <a href="#/planeten/verlauf">Verlauf</a> · <a href="#/planeten/spieler">Spieler</a>
       <span class="muted">· Planetenname → Planet-Detail${isOwner() ? ' · 🛰 = Prospektieren (mit Rückfrage)' : ''}</span></p>
     ${hint?.html || ''}

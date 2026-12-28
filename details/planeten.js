@@ -112,7 +112,7 @@ async function viewPlanetDb(rest = []) {
   const sub = rest[0] || '';
   const d = await pdData();
   const nav = `<div class="card pdnav row">${PD_NAV.map(([k, t]) => `<a href="#/planeten${k ? '/' + k : ''}"${k === sub || (!k && sub === 'p') ? ' class="on"' : ''}>${t}${k === 'vergleich' ? '<span id="pdCmpN"></span>' : ''}</a>`).join('')}
-    <span class="small muted">${fmt(d.planets.length)} Planeten erfasst · ${fmt(d.planets.filter(p => p.pr).length)} prospektiert · Stand ${esc(clockT(d.at))}</span>
+    <span class="small muted">${fmt(d.planets.length)} Planeten erfasst · ${fmt(d.planets.filter(p => p.pr).length)} prospektiert · zuletzt gelesen ${esc(ago(d.planets.map(p => p.last_seen).sort().pop()))} · Seite geladen ${esc(clockT(d.at))}</span>
     <button id="pdReload" class="small" title="Daten neu laden">↻</button></div>`;
   if (sub === 'verlauf') await pdVerlauf(d, nav);
   else if (sub === 'spieler') await pdSpieler(d, nav);
