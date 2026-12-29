@@ -341,7 +341,11 @@ Achtung: Teilplan auf Basis ${o.teil.basis}, der aktive Plan ist inzwischen ein 
 // Option „Aufstieg automatisch“ den Account komplett zurück, sobald die Ascension-Seite min Punkte zeigt, und kauft die Skills
 const ASC_NAMEN = { ASCENDMETASCORE: 'Vervielfältigung', ASCENDBUILDINGCOST: 'Gebäudepreise', ASCENDRESEARCHCOST: 'Forschungskosten',
   ASCENDMETALPRODUCTION: 'Metall', ASCENDCRYSTALPRODUCTION: 'Mineral', ASCENDFUELPRODUCTION: 'Treibstoff', ASCENDBUILDINGPRODUCTION: 'Bauhof-Tempo',
-  ASCENDHOMEBUILDINGS: 'Grundausstattung Heimat', ASCENDCOLONIESBUILDINGS: 'Grundausstattung Kolonien', ASCENDCOLONYCONTROL: 'Koloniekontrolle' };
+  ASCENDHOMEBUILDINGS: 'Grundausstattung Heimat', ASCENDCOLONIESBUILDINGS: 'Grundausstattung Kolonien', ASCENDCOLONYCONTROL: 'Koloniekontrolle',
+  ASCENDRESEARCHES: 'Grundausstattung Forschungen', SUPREMUM: 'Supremum', ASCENDPOPULATION: 'Bevölkerung', ASCENDMETALSTORAGE: 'Metalllager',
+  ASCENDCRYSTALSTORAGE: 'Minerallager', ASCENDFUELSTORAGE: 'Treibstofflager', ASCENDFLOORSPACE: 'Infrastruktur-Bauplatz', ASCENDSHIPYARDPRODUCTION: 'Schiffsbau',
+  ASCENDSPACEPORTSIZE: 'Raumhafen', ASCENDSHIPFUELCONSUMPTION: 'Treibstoffverbrauch', ASCENDSHIPSPEEDINCREASE: 'Schiffstempo',
+  ASCENDSHIPHYPERCYCLECOST: 'Hyperraumzyklen', ASCENDBUILDINGSLOTS: 'Gebäudebauplätze' };
 const aufstiegTxt = a => a && a.skills ? `Aufstieg ab ${a.min} Punkten (komplett zurücksetzen), dann ${Object.entries(a.skills).map(([c, n]) => `${ASC_NAMEN[c] || c} ${n}`).join(', ')}` : '';
 // Plan-Kette (Paket L2, 12.12.2026): Kettenkopf trägt payload.kette.liste [{nr, art, titel, id, ab, schritte, kolonien}] (Select kliste);
 // Glied-Zeilen tragen payload.kettenglied {kette, nr, n, titel} (Select kglied). ketteGlieder: Liste der Glieder mit Markierung des

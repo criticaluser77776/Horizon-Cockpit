@@ -5,4 +5,4 @@ window.APP_CONFIG = {
   supabaseKey: 'sb_publishable__2RSF5BCobEg0AgGy9fkcw_RKfaczwY',
 };
 window.APP_VERSION = window.APP_VERSION || { number: 0, built: 'lokal' };
-window.APP_VERSION = {"number": 175, "built": "2026-12-27T14:47:08+01:00"};
+window.APP_VERSION = {"number": 179, "built": "2026-12-29T16:15:27+01:00"};
